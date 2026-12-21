@@ -13,6 +13,7 @@ import {
   Route,
   Eye,
   Leaf,
+  ShieldAlert,
 } from "lucide-react";
 import { api } from "../services/api";
 import { BotStateSnapshot, OperatingMode } from "../types";
@@ -21,10 +22,12 @@ import {
   Badge,
   Camera,
   Card,
+  Empty,
   fmt,
   Notice,
   Notify,
   SectionTitle,
+  useData,
 } from "../ui";
 
 const directions: Record<string, [number, number]> = {
@@ -52,7 +55,9 @@ export function ManualDrive({
   notify: Notify;
 }) {
   const [speed, setSpeed] = useState(30),
-    [knob, setKnob] = useState({ x: 0, y: 0 });
+    [knob, setKnob] = useState({ x: 0, y: 0 }),
+    [activeKey, setActiveKey] = useState<string | null>(null);
+  const logs = useData(api.getLogs, 3000);
   const held = useRef<[number, number] | null>(null),
     pending = useRef(false),
     timer = useRef<number | undefined>(undefined),
@@ -68,6 +73,7 @@ export function ManualDrive({
     const active = held.current !== null;
     held.current = null;
     setKnob({ x: 0, y: 0 });
+    setActiveKey(null);
     if (timer.current !== undefined) {
       clearInterval(timer.current);
       timer.current = undefined;
@@ -133,6 +139,7 @@ export function ManualDrive({
       if (keys[key] && enabledRef.current) {
         event.preventDefault();
         if (!event.repeat) {
+          setActiveKey(key);
           const [l, r] = directions[keys[key]];
           drive(l, r);
         }
@@ -173,15 +180,57 @@ export function ManualDrive({
       Math.max(-1, Math.min(1, (-y - x) / rad)),
     );
   };
+  const lSpd = state.esp32.connected ? state.esp32.left_speed : 0;
+  const rSpd = state.esp32.connected ? state.esp32.right_speed : 0;
+  const dirLabel =
+    lSpd === 0 && rSpd === 0
+      ? "Idle"
+      : lSpd > 0 && rSpd > 0
+        ? Math.abs(lSpd - rSpd) < 5
+          ? "Forward"
+          : lSpd > rSpd
+            ? "Forward Right"
+            : "Forward Left"
+        : lSpd < 0 && rSpd < 0
+          ? "Reverse"
+          : lSpd < rSpd
+            ? "Rotate Left"
+            : "Rotate Right";
+  const safetyLogs = (logs.data?.logs || [])
+    .filter(
+      (l) =>
+        l.level === "WARNING" ||
+        l.level === "CRITICAL" ||
+        l.level === "ERROR" ||
+        l.source.toLowerCase().includes("safety") ||
+        l.message.toLowerCase().includes("stop"),
+    )
+    .slice(0, 5);
+  const pwmStyle = (val: number) => {
+    const mag = Math.min(50, Math.abs(val) / 2);
+    return val >= 0
+      ? { left: "50%", width: mag + "%" }
+      : { left: 50 - mag + "%", width: mag + "%" };
+  };
   return (
     <>
       <SectionTitle
         title="Rover Control"
         description="Drive with a virtual joystick, keyboard or directional controls."
         actions={
-          <Badge tone={enabled ? "good" : "warn"}>
-            {enabled ? "Controls enabled" : "Controls locked"}
-          </Badge>
+          <>
+            <Badge tone={enabled ? "good" : "warn"}>
+              {enabled ? "Controls enabled" : "Controls locked"}
+            </Badge>
+            <Action
+              variant="danger"
+              notify={notify}
+              onClick={api.triggerEstop}
+              success="Emergency stop requested"
+            >
+              <ShieldAlert size={15} /> Emergency Stop
+            </Action>
+          </>
         }
       />
       {!enabled && (
@@ -194,31 +243,44 @@ export function ManualDrive({
         <Card
           title="Live rover vision"
           action={
-            <Badge tone={state.esp32.connected ? "good" : "danger"}>
-              ESP32 {state.esp32.connected ? "online" : "offline"}
-            </Badge>
+            <div className="inline-actions">
+              <Badge tone="neutral">{dirLabel}</Badge>
+              <Badge tone={state.esp32.connected ? "good" : "danger"}>
+                ESP32 {state.esp32.connected ? "online" : "offline"}
+              </Badge>
+            </div>
           }
         >
-          <Camera state={state} large />
+          <Camera state={state} large allowFullscreen />
           <div className="grid two mt">
-            <div className="label-value">
-              Left PWM
-              <strong>
-                {state.esp32.connected
-                  ? state.esp32.left_speed + "%"
-                  : "Unavailable"}
-              </strong>
+            <div>
+              <div className="label-value">
+                Left PWM
+                <strong>
+                  {state.esp32.connected
+                    ? (lSpd > 0 ? "+" : "") + lSpd + "%"
+                    : "Unavailable"}
+                </strong>
+              </div>
+              <div className="pwm-bar">
+                <i className={lSpd < 0 ? "rev" : ""} style={pwmStyle(lSpd)} />
+              </div>
             </div>
-            <div className="label-value">
-              Right PWM
-              <strong>
-                {state.esp32.connected
-                  ? state.esp32.right_speed + "%"
-                  : "Unavailable"}
-              </strong>
+            <div>
+              <div className="label-value">
+                Right PWM
+                <strong>
+                  {state.esp32.connected
+                    ? (rSpd > 0 ? "+" : "") + rSpd + "%"
+                    : "Unavailable"}
+                </strong>
+              </div>
+              <div className="pwm-bar">
+                <i className={rSpd < 0 ? "rev" : ""} style={pwmStyle(rSpd)} />
+              </div>
             </div>
           </div>
-          <div className="label-value">
+          <div className="label-value mt">
             Last acknowledgement
             <strong>{state.esp32.last_command_ack || "Waiting"}</strong>
           </div>
@@ -226,10 +288,38 @@ export function ManualDrive({
             Acknowledgement latency
             <strong>{fmt(state.esp32.ack_latency_ms, " ms")}</strong>
           </div>
-          <p className="footer-note">
-            <Keyboard size={15} /> Use WASD or arrow keys. Release controls or
-            space to stop.
-          </p>
+          <div
+            className="inline-actions mt"
+            style={{ justifyContent: "space-between" }}
+          >
+            <span className="footer-note" style={{ marginTop: 0 }}>
+              <Keyboard size={15} /> Hold WASD or arrows · Space to stop
+            </span>
+            <div className="inline-actions">
+              {[
+                { k: "w", label: "W" },
+                { k: "a", label: "A" },
+                { k: "s", label: "S" },
+                { k: "d", label: "D" },
+              ].map((item) => (
+                <span
+                  key={item.k}
+                  className={
+                    "key-pill " +
+                    (activeKey === item.k ||
+                    (item.k === "w" && activeKey === "arrowup") ||
+                    (item.k === "s" && activeKey === "arrowdown") ||
+                    (item.k === "a" && activeKey === "arrowleft") ||
+                    (item.k === "d" && activeKey === "arrowright")
+                      ? "active"
+                      : "")
+                  }
+                >
+                  {item.label}
+                </span>
+              ))}
+            </div>
+          </div>
         </Card>
         <div className="stack">
           <Card title="Operating mode">
@@ -365,6 +455,36 @@ export function ManualDrive({
           </Card>
         </div>
       </div>
+      <Card
+        title="Safety event history"
+        subtitle="Watchdog, E-stop, and actuator interlock events"
+        className="mt"
+      >
+        {safetyLogs.length ? (
+          safetyLogs.map((l) => (
+            <div key={l.id} className="list-row">
+              <div>
+                <strong>{l.message}</strong>
+                <small>
+                  {l.source} · {new Date(l.timestamp).toLocaleTimeString()}
+                </small>
+              </div>
+              <Badge
+                tone={
+                  ["CRITICAL", "ERROR"].includes(l.level) ? "danger" : "warn"
+                }
+              >
+                {l.level}
+              </Badge>
+            </div>
+          ))
+        ) : (
+          <Empty
+            text="No safety events"
+            detail="Watchdog and E-stop events appear here."
+          />
+        )}
+      </Card>
     </>
   );
 }

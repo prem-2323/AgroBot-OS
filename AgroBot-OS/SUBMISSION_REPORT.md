@@ -46,7 +46,7 @@ The UI production build, strict TypeScript lint/check, backend tests and Chromiu
 
 ## Start the project
 
-From the full repository root:
+From the full repository root, double-click `AgroBot-OS\Launch_AgroBot_Demo.bat` for one-click Windows simulation, or run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\AgroBot-OS\start.ps1 -Install

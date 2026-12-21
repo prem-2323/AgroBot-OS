@@ -1105,3 +1105,223 @@ tbody tr:last-child td {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* AgroBot OS 2.1 Polish */
+.metric strong,
+.label-value strong,
+table td {
+  font-variant-numeric: tabular-nums;
+}
+.shell {
+  transition: grid-template-columns 0.18s ease;
+}
+.shell.sidebar-collapsed {
+  grid-template-columns: 74px minmax(0, 1fr);
+}
+.shell.sidebar-collapsed .brand {
+  padding: 20px 12px 16px;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+}
+.shell.sidebar-collapsed .brand-text,
+.shell.sidebar-collapsed .nav-label,
+.shell.sidebar-collapsed .nav-text,
+.shell.sidebar-collapsed .sidebar-bottom-text {
+  display: none;
+}
+.shell.sidebar-collapsed .nav button {
+  justify-content: center;
+  padding: 10px;
+}
+.shell.sidebar-collapsed .sidebar-bottom {
+  justify-content: center;
+  padding: 12px 8px;
+}
+.desktop-collapse {
+  margin-left: auto;
+  display: grid;
+}
+.shell.sidebar-collapsed .desktop-collapse {
+  margin-left: 0;
+}
+@media (max-width: 850px) {
+  .desktop-collapse {
+    display: none;
+  }
+}
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #0007;
+  z-index: 35;
+}
+.startup-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  pointer-events: none;
+  animation: splashFade 0.52s ease forwards;
+}
+.startup-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 24px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.startup-card strong {
+  display: block;
+  font-size: 20px;
+  letter-spacing: -0.5px;
+}
+@keyframes splashFade {
+  0%, 60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+.button,
+.card,
+.metric {
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    transform 0.12s ease;
+}
+.button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.sim-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.camera.fullscreen-cam {
+  position: fixed;
+  inset: 16px;
+  z-index: 55;
+  height: calc(100dvh - 32px);
+  max-height: none;
+  background: #070d18;
+  border: 1px solid var(--border);
+  box-shadow: 0 20px 60px #000a;
+}
+.dropzone {
+  border: 1.5px dashed var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  background: var(--surface2);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.dropzone.active,
+.dropzone:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface2));
+}
+.arch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+.arch-node-btn {
+  text-align: left;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.arch-node-btn:hover {
+  border-color: var(--accent);
+}
+.arch-node-btn.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface2));
+}
+.presentation-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface2);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.presentation-progress > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.presentation-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.presentation-dot {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--muted);
+  font-size: 12px;
+}
+.presentation-dot.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.key-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.key-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.pwm-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface2);
+  position: relative;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.pwm-bar > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+  border-radius: 999px;
+}
+.pwm-bar > i.rev {
+  background: var(--warning);
+}

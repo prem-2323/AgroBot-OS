@@ -272,8 +272,20 @@ export function ModelCentre() {
                 />
                 <Metric
                   label="Accepted at 65% confidence"
-                  value={data.local_holdout_check.v2_accepted + " / 732"}
-                  detail={data.local_holdout_check.v2_uncertain + " uncertain"}
+                  value={
+                    (
+                      (100 * data.local_holdout_check.v2_accepted) /
+                      data.int8.test_count
+                    ).toFixed(2) + "% coverage"
+                  }
+                  detail={
+                    data.local_holdout_check.v2_accepted +
+                    " / " +
+                    data.int8.test_count +
+                    " (" +
+                    data.local_holdout_check.v2_uncertain +
+                    " uncertain)"
+                  }
                 />
                 <Metric
                   label="Correct among accepted"

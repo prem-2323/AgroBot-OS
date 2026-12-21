@@ -4,10 +4,14 @@ import {
   CameraOff,
   CheckCircle2,
   Circle,
+  Layers,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { assetUrl } from "./services/api";
 import { BotStateSnapshot } from "./types";
+import { FieldSimulationView } from "./components/FieldSimulationView";
 
 export type Notify = (message: string, kind?: "success" | "error") => void;
 export const fmt = (n: number | null | undefined, suffix = "") =>
@@ -144,13 +148,18 @@ export function Camera({
   state,
   overlay = false,
   large = false,
+  allowFullscreen = false,
 }: {
   state: BotStateSnapshot;
   overlay?: boolean;
   large?: boolean;
+  allowFullscreen?: boolean;
 }) {
   const [failed, setFailed] = useState(false),
-    [tick, setTick] = useState(0);
+    [tick, setTick] = useState(0),
+    [useFallback, setUseFallback] = useState(false),
+    [fullscreen, setFullscreen] = useState(false);
+
   useEffect(() => {
     setFailed(false);
     if (!overlay && state.camera.healthy) return;
@@ -163,37 +172,83 @@ export function Camera({
     );
     return () => clearInterval(id);
   }, [overlay, state.camera.healthy]);
+
+  if (state.simulation_mode && state.camera.healthy && !useFallback) {
+    return (
+      <FieldSimulationView
+        state={state}
+        overlay={overlay}
+        large={large}
+        allowFullscreen={allowFullscreen}
+        onFallback={() => setUseFallback(true)}
+      />
+    );
+  }
+
   return (
-    <div className={"camera " + (large ? "large" : "")}>
-      {!state.camera.healthy || failed ? (
-        <div className="camera-empty">
-          <CameraOff />
-          <span>Camera unavailable</span>
-          <small>
-            {state.camera.last_error || "Waiting for a fresh frame"}
-          </small>
+    <div>
+      <div
+        className={
+          "camera " +
+          (large ? "large " : "") +
+          (fullscreen ? "fullscreen-cam" : "")
+        }
+      >
+        {!state.camera.healthy || failed ? (
+          <div className="camera-empty">
+            <CameraOff />
+            <span>Camera unavailable</span>
+            <small>
+              {state.camera.last_error || "Waiting for a fresh frame"}
+            </small>
+          </div>
+        ) : (
+          <img
+            src={assetUrl(
+              overlay
+                ? "/api/camera/vision-overlay?t=" + tick
+                : "/api/camera/stream" + (tick ? "?t=" + tick : ""),
+            )}
+            alt={overlay ? "Crop-row vision overlay" : "Rover camera feed"}
+            onError={() => setFailed(true)}
+          />
+        )}
+        <div className="camera-label">
+          <Badge tone={state.camera.healthy ? "good" : "danger"}>
+            {state.camera.healthy ? "CAM 01" : "OFFLINE"}
+          </Badge>
+          {state.simulation_mode && <span>SIMULATED STREAM (FALLBACK)</span>}
         </div>
-      ) : (
-        <img
-          src={assetUrl(
-            overlay
-              ? "/api/camera/vision-overlay?t=" + tick
-              : "/api/camera/stream" + (tick ? "?t=" + tick : ""),
+        <div className="camera-footer">
+          <span>{state.camera.resolution}</span>
+          <span>{state.camera.fps} FPS</span>
+        </div>
+      </div>
+      {(state.simulation_mode || allowFullscreen) && (
+        <div className="sim-toolbar">
+          {state.simulation_mode && state.camera.healthy ? (
+            <button
+              type="button"
+              className="button ghost"
+              onClick={() => setUseFallback(false)}
+            >
+              <Layers size={14} /> Field simulation
+            </button>
+          ) : (
+            <span />
           )}
-          alt={overlay ? "Crop-row vision overlay" : "Rover camera feed"}
-          onError={() => setFailed(true)}
-        />
+          {allowFullscreen && (
+            <button
+              type="button"
+              className="button ghost"
+              onClick={() => setFullscreen((f) => !f)}
+            >
+              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}{" "}
+              {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+            </button>
+          )}
+        </div>
       )}
-      <div className="camera-label">
-        <Badge tone={state.camera.healthy ? "good" : "danger"}>
-          {state.camera.healthy ? "CAM 01" : "OFFLINE"}
-        </Badge>
-        {state.simulation_mode && <span>SIMULATED CAMERA</span>}
-      </div>
-      <div className="camera-footer">
-        <span>{state.camera.resolution}</span>
-        <span>{state.camera.fps} FPS</span>
-      </div>
     </div>
   );
 }

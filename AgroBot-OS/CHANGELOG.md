@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.0
+
+### Product Polish & Evaluator Experience
+- Original AgroBot SVG logo, custom favicon, lightweight startup splash, collapsible desktop sidebar, and mobile drawer backdrop.
+- Command-centre Overview dashboard with live CPU/RAM telemetry graph, mission progress, recent crop inspections, alerts, and quick actions.
+- Deterministic Canvas agricultural field simulation (perspective maize rows, agricultural soil, simulated spray cones, crop-row overlay, and toggleable top-down rover minimap) with explicit simulation labeling and backend stream fallback.
+- Enhanced Rover Control with keyboard activity pills, signed left/right PWM bars, direction indicator, camera fullscreen mode, persistent E-stop, and safety event history.
+- Polished AI Crop Scanner with drag-and-drop upload, image preview, top-3 probability bars, maize-presence badge, general management guidance, and printable inspection report.
+- Interactive 11-node System Architecture diagram distinguishing implemented software from pending physical hardware validation.
+- Expanded 12-slide Presentation Mode with 90-second Quick Demo and 5-minute Full Demo tracks, keyboard shortcuts, and progress bar.
+- Added one-click Windows simulation launcher (`Launch_AgroBot_Demo.bat`) and `ATTRIBUTIONS.md`.
+
 ## 2.0.0
 
 ### Operator experience

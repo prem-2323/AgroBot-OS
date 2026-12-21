@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath (Join-Path $root 'frontend\dist\index.html'))) { th
 $env:AGROBOT_SIMULATION_MODE = 'true'
 $env:AGROBOT_HOST = '127.0.0.1'
 $env:AGROBOT_AUTH_ENABLED = 'false'
-Write-Host 'AgroBot OS 2.0 simulation is starting at http://localhost:8000'
+Write-Host 'AgroBot OS 2.1 simulation is starting at http://127.0.0.1:8000'
 Push-Location (Join-Path $root 'backend')
 try { & $python -m uvicorn main:app --host 127.0.0.1 --port 8000 }
 finally { Pop-Location }

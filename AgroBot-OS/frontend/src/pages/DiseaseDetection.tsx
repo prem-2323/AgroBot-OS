@@ -1,9 +1,17 @@
-import { useState } from "react";
-import { Camera as CameraIcon, Download, FileImage, Leaf } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  Camera as CameraIcon,
+  Download,
+  FileImage,
+  Leaf,
+  Printer,
+  UploadCloud,
+} from "lucide-react";
 import { api, assetUrl } from "../services/api";
 import { BotStateSnapshot, DiseaseResult, InspectionRecord } from "../types";
 import {
   Action,
+  Badge,
   Camera,
   Card,
   date,
@@ -17,6 +25,25 @@ import {
   SectionTitle,
   useData,
 } from "../ui";
+
+const GUIDANCE: Record<string, string> = {
+  Common_Rust:
+    "Inspect lower and mid-canopy leaves for cinnamon-brown pustules; consult local agronomy guidelines if spread is above threshold.",
+  Fall_Armyworm:
+    "Check whorl and young leaves for larval feeding; scout adjacent plants and follow integrated pest management (IPM) guidance.",
+  Grasshopper:
+    "Monitor field margins for chewing defoliation; assess overall canopy loss before considering intervention.",
+  Healthy:
+    "No visible foliar disease or pest signature detected in this close-up. Continue routine scouting.",
+  Leaf_Beetle:
+    "Inspect leaf surfaces for linear feeding scars and adult beetles; evaluate population density across multiple rows.",
+  Leaf_Blight:
+    "Look for elongated tan-to-gray lesions; note field humidity and review resistant hybrid or fungicide timing recommendations.",
+  Leaf_Spot:
+    "Check for small circular/rectangular necrotic spots; track progression across upper leaves.",
+  Maize_Streak_Virus:
+    "Observe chlorotic streaking along leaf veins and check for leafhopper vectors; remove severely stunted seedlings if advised.",
+};
 
 export function InspectionTable({ rows }: { rows: InspectionRecord[] }) {
   if (!rows.length)
@@ -79,12 +106,22 @@ export function DiseaseDetection({
   const [result, setResult] = useState<DiseaseResult | null>(
       state.ai.last_result,
     ),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [dragOver, setDragOver] = useState(false),
+    [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const records = useData(api.getDiseaseHistory, 3000);
   const samples = useData(api.getModels);
   const [sample, setSample] = useState("");
   const inspect = async (file?: File) => {
     setBusy(true);
+    if (file) {
+      const obj = URL.createObjectURL(file);
+      setPreviewUrl((prev) => {
+        if (prev && prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+        return obj;
+      });
+    }
     try {
       const prediction = file
         ? await api.inspectUpload(file)
@@ -99,18 +136,38 @@ export function DiseaseDetection({
     }
   };
   const shown = result || state.ai.last_result;
+  const top3 = shown?.top_predictions?.slice(0, 3) || [];
+  const guidance =
+    shown?.status === "accepted" && shown.condition
+      ? GUIDANCE[shown.condition] ||
+        "Review with an agronomist before taking field action."
+      : shown?.status === "uncertain"
+        ? "Confidence is below the 65% screening threshold. Retake a well-lit, close-up photograph of a single maize leaf."
+        : shown?.status === "non_maize"
+          ? "Maize leaf presence gate rejected this image. Ensure the frame contains a close-up maize leaf."
+          : null;
   return (
     <>
       <SectionTitle
         title="AI Crop Scanner"
         description="Classify a close-up maize leaf using the on-device dual-head ONNX model."
         actions={
-          <a
-            className="button secondary"
-            href={assetUrl("/api/reports/export.csv")}
-          >
-            <Download size={15} /> Export records
-          </a>
+          <>
+            <button
+              type="button"
+              className="button secondary no-print"
+              disabled={!shown}
+              onClick={() => window.print()}
+            >
+              <Printer size={15} /> Print report
+            </button>
+            <a
+              className="button secondary"
+              href={assetUrl("/api/reports/export.csv")}
+            >
+              <Download size={15} /> Export records
+            </a>
+          </>
         }
       />
       <Notice>
@@ -128,6 +185,27 @@ export function DiseaseDetection({
           }
         >
           <Camera state={state} large />
+          <div
+            className={"dropzone mt " + (dragOver ? "active" : "")}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file && !busy && state.ai.model_loaded) void inspect(file);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <UploadCloud size={20} color="var(--accent)" />
+            <div style={{ marginTop: 4, fontWeight: 600 }}>
+              Drag &amp; drop a leaf image here, or click to browse
+            </div>
+            <small>Supports JPG / PNG close-up maize leaf photographs</small>
+          </div>
           <div className="inline-actions mt">
             <button
               className="button primary"
@@ -140,6 +218,7 @@ export function DiseaseDetection({
             <label className="button secondary">
               <FileImage size={16} /> Upload image
               <input
+                ref={fileInputRef}
                 type="file"
                 accept="image/*"
                 disabled={busy || !state.ai.model_loaded}
@@ -167,7 +246,10 @@ export function DiseaseDetection({
               Held-out dataset example
               <select
                 value={sample}
-                onChange={(e) => setSample(e.target.value)}
+                onChange={(e) => {
+                  setSample(e.target.value);
+                  if (e.target.value) setPreviewUrl(assetUrl(e.target.value));
+                }}
               >
                 <option value="">Choose example</option>
                 {samples.data?.dataset.classes.map((c: any) => (
@@ -207,18 +289,43 @@ export function DiseaseDetection({
           action={<Leaf size={20} color="var(--accent)" />}
         >
           {busy ? (
-            <Loading />
-          ) : shown ? (
             <div className="stack">
-              {shown.image_path && (
+              {previewUrl && (
                 <img
                   className="result-image"
-                  src={assetUrl(shown.image_path)}
+                  src={previewUrl}
+                  alt="Selected leaf preview"
+                />
+              )}
+              <Loading />
+              <small>Running local ONNX Runtime inference…</small>
+            </div>
+          ) : shown ? (
+            <div className="stack">
+              {(shown.image_path || previewUrl) && (
+                <img
+                  className="result-image"
+                  src={
+                    shown.image_path
+                      ? assetUrl(shown.image_path)
+                      : previewUrl || ""
+                  }
                   alt="Inspected image"
                 />
               )}
               <div>
-                <ResultStatus status={shown.status} />
+                <div className="inline-actions">
+                  <ResultStatus status={shown.status} />
+                  <Badge
+                    tone={
+                      (shown.maize_leaf_score ?? 0) >= 0.5 ? "good" : "warn"
+                    }
+                  >
+                    {(shown.maize_leaf_score ?? 0) >= 0.5
+                      ? "Maize leaf detected"
+                      : "Non-maize / low leaf score"}
+                  </Badge>
+                </div>
                 <h2 style={{ fontSize: 24, marginTop: 7 }}>
                   {shown.condition
                     ? human(shown.condition)
@@ -241,12 +348,12 @@ export function DiseaseDetection({
                   {shown.latency_ms == null ? "—" : shown.latency_ms + " ms"}
                 </strong>
               </div>
-              {shown.top_predictions?.length ? (
+              {top3.length ? (
                 <div>
                   <h3 style={{ fontSize: 13, marginBottom: 8 }}>
-                    Top predictions
+                    Top-3 class probabilities
                   </h3>
-                  {shown.top_predictions.map((p) => (
+                  {top3.map((p) => (
                     <div key={p.condition} style={{ margin: "8px 0" }}>
                       <div className="label-value">
                         {human(p.condition)}
@@ -259,15 +366,30 @@ export function DiseaseDetection({
                   ))}
                 </div>
               ) : null}
+              {guidance && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    background: "var(--surface2)",
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <strong style={{ fontSize: 12, display: "block" }}>
+                    General management guidance
+                  </strong>
+                  <small>{guidance}</small>
+                </div>
+              )}
               <small>
-                Grad-CAM is unavailable with the exported quantized inference
-                graph. The current model exposes image-level scores.
+                Image-level screening only. Grad-CAM, lesion bounding boxes and
+                severity percentages are not generated by this quantized graph.
               </small>
             </div>
           ) : (
             <Empty
               text="Ready for inspection"
-              detail="Upload a sample or capture an image."
+              detail="Upload a sample, select a held-out example, or capture an image."
             />
           )}
         </Card>

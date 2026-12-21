@@ -13,13 +13,15 @@ import {
   Maximize2,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Route,
   Settings as SettingsIcon,
   ShieldAlert,
-  Sprout,
   Sun,
   X,
 } from "lucide-react";
+import { AgroBotLogo } from "./components/AgroBotLogo";
 import { api, token } from "./services/api";
 import { useAgroBotSocket } from "./hooks/useAgroBotSocket";
 import { Dashboard } from "./pages/Dashboard";
@@ -77,6 +79,10 @@ function App() {
       localStorage.getItem("agrobot_theme") || "dark",
     ),
     [mobile, setMobile] = useState(false),
+    [collapsed, setCollapsed] = useState(
+      localStorage.getItem("agrobot_sidebar_collapsed") === "true",
+    ),
+    [splash, setSplash] = useState(true),
     [full, setFull] = useState(false);
   const [filter, setFilter] = useState(""),
     [lease, setLease] = useState(false),
@@ -101,6 +107,13 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("agrobot_theme", theme);
   }, [theme]);
+  useEffect(() => {
+    localStorage.setItem("agrobot_sidebar_collapsed", String(collapsed));
+  }, [collapsed]);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSplash(false), 520);
+    return () => clearTimeout(t);
+  }, []);
   useEffect(() => {
     if (connected)
       api
@@ -192,7 +205,12 @@ function App() {
         </Notice>
       )}
       {page === "overview" && (
-        <Dashboard state={state} connected={connected} onNavigate={navigate} />
+        <Dashboard
+          state={state}
+          connected={connected}
+          history={history}
+          onNavigate={navigate}
+        />
       )}
       {page === "rover" && (
         <ManualDrive state={state} ready={ready} notify={notify} />
@@ -234,20 +252,56 @@ function App() {
   return (
     <div
       className={
-        "shell " + (full && page === "presentation" ? "presentation-full" : "")
+        "shell " +
+        (collapsed ? "sidebar-collapsed " : "") +
+        (full && page === "presentation" ? "presentation-full" : "")
       }
     >
+      {splash && (
+        <div className="startup-splash" aria-hidden="true">
+          <div className="startup-card">
+            <div className="brand-mark">
+              <AgroBotLogo size={30} />
+            </div>
+            <div>
+              <strong>
+                AgroBot <span style={{ color: "var(--accent)" }}>OS</span> 2.1
+              </strong>
+              <small>Precision Agriculture &amp; Edge AI</small>
+            </div>
+          </div>
+        </div>
+      )}
+      {mobile && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setMobile(false)}
+          aria-hidden="true"
+        />
+      )}
       <aside className={"sidebar " + (mobile ? "open" : "")}>
         <div className="brand">
           <div className="brand-mark">
-            <Sprout size={28} strokeWidth={2.25} />
+            <AgroBotLogo size={26} />
           </div>
-          <div>
+          <div className="brand-text">
             <strong>
               AgroBot <span style={{ color: "var(--accent)" }}>OS</span>
             </strong>
             <small>PRECISION AGRICULTURE</small>
           </div>
+          <button
+            className="icon-button desktop-collapse"
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => setCollapsed((c) => !c)}
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={15} />
+            ) : (
+              <PanelLeftClose size={15} />
+            )}
+          </button>
           <button
             className="icon-button menu-toggle"
             title="Close menu"
@@ -263,12 +317,13 @@ function App() {
               {g.items.map((item) => (
                 <button
                   key={item.id}
+                  title={item.title}
                   aria-current={page === item.id ? "page" : undefined}
                   className={page === item.id ? "active" : ""}
                   onClick={() => navigate(item.id)}
                 >
                   <item.icon size={18} />
-                  {item.title}
+                  <span className="nav-text">{item.title}</span>
                 </button>
               ))}
             </div>
@@ -278,9 +333,9 @@ function App() {
           <div className="brand-mark" style={{ height: 32, width: 32 }}>
             <Activity size={18} />
           </div>
-          <div>
+          <div className="sidebar-bottom-text">
             <strong>Edge AI platform</strong>
-            <small>Version 2.0 · Local operation</small>
+            <small>Version 2.1 · Local operation</small>
           </div>
         </div>
       </aside>

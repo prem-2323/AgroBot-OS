@@ -12,39 +12,9 @@ import {
   Users,
 } from "lucide-react";
 import { Card, SectionTitle } from "../ui";
+import { ArchitectureDiagram } from "../components/ArchitectureDiagram";
 export function Architecture() {
-  return (
-    <div className="architecture">
-      <div className="arch-node">
-        <Radio />
-        Browser
-        <br />
-        React dashboard
-      </div>
-      <ArrowRight size={18} />
-      <div className="arch-node">
-        <Cpu />
-        Raspberry Pi 5<br />
-        FastAPI · SQLite
-        <br />
-        USB camera · ONNX
-      </div>
-      <ArrowRight size={18} />
-      <div className="arch-node">
-        <Cpu />
-        ESP32
-        <br />
-        Serial safety controller
-      </div>
-      <ArrowRight size={18} />
-      <div className="arch-node">
-        <Droplets />
-        Motor &amp; relay
-        <br />
-        Drive and water
-      </div>
-    </div>
-  );
+  return <ArchitectureDiagram />;
 }
 export function About() {
   const [team, setTeam] = useState(localStorage.getItem("agrobot_team") || ""),
