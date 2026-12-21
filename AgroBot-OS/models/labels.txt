@@ -1,0 +1,8 @@
+Common_Rust
+Fall_Armyworm
+Grasshopper
+Healthy
+Leaf_Beetle
+Leaf_Blight
+Leaf_Spot
+Maize_Streak_Virus

@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+venv/
+.venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend (Vite + TypeScript)
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+.vite/
+.vite-temp/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Environment variables (keep .env.example)
+.env
+.env.local
+.env.*.local
+
+# Runtime database, captures, missions & logs
+*.db
+*.sqlite
+*.sqlite3
+AgroBot-OS/data/captures/
+AgroBot-OS/data/missions/
+*.log
+
+# Firmware / Build artifacts
+.pio/
+build/
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

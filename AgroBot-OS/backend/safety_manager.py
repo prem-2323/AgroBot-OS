@@ -1,0 +1,89 @@
+"""Centralized safety manager for AgroBot OS V1."""
+import threading
+import time
+from typing import Callable, Optional
+
+from config import settings
+from database import Database
+
+
+class SafetyManager:
+    def __init__(
+        self,
+        db: Database,
+        on_emergency_stop: Optional[Callable[[], None]] = None,
+        on_pump_off: Optional[Callable[[], None]] = None,
+        on_motors_stop: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self._db = db
+        self._lock = threading.Lock()
+        self._on_emergency_stop = on_emergency_stop
+        self._on_pump_off = on_pump_off
+        self._on_motors_stop = on_motors_stop
+
+        self.estop_latched: bool = False
+        self.estop_reason: Optional[str] = None
+        self.last_manual_cmd_at: float = 0.0
+        self.pump_started_at: Optional[float] = None
+        self.manual_active: bool = False
+
+    def trigger_estop(self, reason: str = "Operator Emergency Stop") -> None:
+        with self._lock:
+            self.estop_latched = True
+            self.estop_reason = reason
+            self.manual_active = False
+            self.pump_started_at = None
+        self._db.add_event("CRITICAL", "safety", f"E-STOP latched: {reason}")
+        if self._on_emergency_stop:
+            self._on_emergency_stop()
+
+    def reset_estop(self) -> None:
+        """Clear E-STOP latch without resuming any prior movement."""
+        with self._lock:
+            self.estop_latched = False
+            self.estop_reason = None
+            self.manual_active = False
+        self._db.add_event("WARNING", "safety", "E-STOP reset (robot remains stationary)")
+
+    def is_movement_allowed(self) -> bool:
+        with self._lock:
+            return not self.estop_latched
+
+    def clamp_speed(self, speed: int) -> int:
+        limit = max(0, min(100, settings.max_motor_speed))
+        return max(-limit, min(limit, int(speed)))
+
+    def mark_manual_command(self) -> None:
+        with self._lock:
+            self.last_manual_cmd_at = time.monotonic()
+            self.manual_active = True
+
+    def clear_manual_command(self) -> None:
+        with self._lock:
+            self.manual_active = False
+
+    def mark_pump_state(self, on: bool) -> None:
+        with self._lock:
+            self.pump_started_at = time.monotonic() if on else None
+
+    def check_periodic_safety(self) -> None:
+        """Enforce manual command expiry and pump max duration."""
+        now = time.monotonic()
+        stop_motors = False
+        stop_pump = False
+
+        with self._lock:
+            if self.manual_active and (now - self.last_manual_cmd_at) * 1000.0 > settings.manual_cmd_timeout_ms:
+                self.manual_active = False
+                stop_motors = True
+
+            if self.pump_started_at is not None and (now - self.pump_started_at) >= settings.pump_max_duration_sec:
+                self.pump_started_at = None
+                stop_pump = True
+
+        if stop_motors and self._on_motors_stop:
+            self._on_motors_stop()
+        if stop_pump:
+            self._db.add_event("WARNING", "safety", "Pump auto-shutoff: max duration reached")
+            if self._on_pump_off:
+                self._on_pump_off()

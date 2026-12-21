@@ -1,0 +1,38 @@
+{
+  "training_gpu": "NVIDIA GeForce RTX 3050 Laptop GPU",
+  "selected_epoch": 27,
+  "fp32_bytes": 9238144,
+  "int8_bytes": 2747016,
+  "validation": {
+    "maize_count": 733,
+    "maize_accepted": 730,
+    "condition_correct_before_rejection": 671,
+    "maize_accepted_and_correct": 669,
+    "non_maize": {
+      "bean_leaf": {
+        "rejected": 133,
+        "total": 133
+      },
+      "everyday": {
+        "rejected": 397,
+        "total": 400
+      }
+    }
+  },
+  "test": {
+    "maize_count": 732,
+    "maize_accepted": 732,
+    "condition_correct_before_rejection": 671,
+    "maize_accepted_and_correct": 671,
+    "non_maize": {
+      "bean_leaf": {
+        "rejected": 128,
+        "total": 128
+      },
+      "everyday": {
+        "rejected": 395,
+        "total": 400
+      }
+    }
+  }
+}

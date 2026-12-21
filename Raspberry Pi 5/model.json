@@ -1,0 +1,14 @@
+{
+  "model": "maize_leaf_int8.onnx",
+  "classes": [
+    "Common_Rust",
+    "Fall_Armyworm",
+    "Grasshopper",
+    "Healthy",
+    "Leaf_Beetle",
+    "Leaf_Blight",
+    "Leaf_Spot",
+    "Maize_Streak_Virus"
+  ],
+  "leaf_threshold": 0.11861196160316467
+}
