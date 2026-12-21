@@ -5,6 +5,7 @@ from typing import Optional, Tuple
 
 import cv2
 import numpy as np
+from config import settings
 
 
 @dataclass
@@ -24,8 +25,8 @@ class VisionNavigator:
     def __init__(self) -> None:
         self.hsv_lower = np.array([30, 45, 35], dtype=np.uint8)
         self.hsv_upper = np.array([95, 255, 255], dtype=np.uint8)
-        self.min_confidence: float = 0.35
-        self.base_speed: int = 24
+        self.min_confidence: float = settings.vision_min_confidence
+        self.base_speed: int = settings.vision_base_speed
         self.kp: float = 0.85
         self.ki: float = 0.02
         self.kd: float = 0.18

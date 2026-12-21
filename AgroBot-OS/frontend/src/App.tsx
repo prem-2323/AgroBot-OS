@@ -1,163 +1,425 @@
-import React, { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  BookOpen,
+  BrainCircuit,
+  ChartNoAxesCombined,
+  ChevronRight,
+  CircleHelp,
+  Droplets,
+  Gamepad2,
+  LayoutDashboard,
+  Leaf,
+  Maximize2,
+  Menu,
+  Moon,
+  Route,
+  Settings as SettingsIcon,
+  ShieldAlert,
+  Sprout,
+  Sun,
+  X,
+} from "lucide-react";
+import { api, token } from "./services/api";
 import { useAgroBotSocket } from "./hooks/useAgroBotSocket";
-import { api } from "./services/api";
 import { Dashboard } from "./pages/Dashboard";
 import { ManualDrive } from "./pages/ManualDrive";
 import { RouteBuilder } from "./pages/RouteBuilder";
-import { VisionDrive } from "./pages/VisionDrive";
 import { DiseaseDetection } from "./pages/DiseaseDetection";
-import { MissionHistory } from "./pages/MissionHistory";
-import { HardwareMonitoring } from "./pages/HardwareMonitoring";
+import { DiseaseLibrary } from "./pages/DiseaseLibrary";
+import { SmartSpraying } from "./pages/SmartSpraying";
 import { Reports } from "./pages/Reports";
+import { HardwareMonitoring } from "./pages/HardwareMonitoring";
+import { ModelCentre } from "./pages/ModelCentre";
 import { Settings } from "./pages/Settings";
+import { About } from "./pages/About";
+import { Presentation } from "./pages/Presentation";
+import { Action, Badge, Card, Empty, Loading, Notice, Toast } from "./ui";
 
-const NAV_ITEMS = [
-  { id: "dashboard", label: "Overview", icon: "fa-solid fa-gauge-high" },
-  { id: "manual", label: "Manual Drive", icon: "fa-solid fa-gamepad" },
-  { id: "route", label: "Route Builder", icon: "fa-solid fa-route" },
-  { id: "vision", label: "Vision Nav", icon: "fa-solid fa-eye" },
-  { id: "disease", label: "AI Leaf Care", icon: "fa-solid fa-leaf" },
-  { id: "history", label: "Missions", icon: "fa-solid fa-clock-rotate-left" },
-  { id: "hardware", label: "Telemetry", icon: "fa-solid fa-microchip" },
-  { id: "reports", label: "Analytics", icon: "fa-solid fa-chart-column" },
-  { id: "settings", label: "Settings", icon: "fa-solid fa-gear" },
+const groups = [
+  {
+    label: "Operations",
+    items: [
+      { id: "overview", title: "Overview", icon: LayoutDashboard },
+      { id: "rover", title: "Rover Control", icon: Gamepad2 },
+      { id: "missions", title: "Autonomous Missions", icon: Route },
+    ],
+  },
+  {
+    label: "Crop intelligence",
+    items: [
+      { id: "scanner", title: "AI Crop Scanner", icon: Leaf },
+      { id: "library", title: "Disease Library", icon: BookOpen },
+      { id: "spray", title: "Smart Spraying", icon: Droplets },
+      { id: "analytics", title: "Field Analytics", icon: ChartNoAxesCombined },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { id: "hardware", title: "Hardware Monitor", icon: Activity },
+      { id: "models", title: "AI Model Centre", icon: BrainCircuit },
+      { id: "settings", title: "System Settings", icon: SettingsIcon },
+    ],
+  },
+  {
+    label: "Evaluation",
+    items: [
+      { id: "presentation", title: "Presentation Mode", icon: Maximize2 },
+      { id: "about", title: "About AgroBot", icon: CircleHelp },
+    ],
+  },
 ];
-
-export default function App() {
-  const [page, setPage] = useState("dashboard");
-  const { state, connected, history, sendMove, sendStop, sendEstop } = useAgroBotSocket();
-
-  const handleEstop = () => {
-    sendEstop();
-    api.triggerEstop().catch(() => {});
-  };
-
+const pages = groups.flatMap((g) => g.items);
+function App() {
+  const [page, setPage] = useState("overview"),
+    [theme, setTheme] = useState(
+      localStorage.getItem("agrobot_theme") || "dark",
+    ),
+    [mobile, setMobile] = useState(false),
+    [full, setFull] = useState(false);
+  const [filter, setFilter] = useState(""),
+    [lease, setLease] = useState(false),
+    [auth, setAuth] = useState<boolean | null>(null),
+    [logged, setLogged] = useState(Boolean(token())),
+    [pin, setPin] = useState("");
+  const [toast, setToast] = useState<{
+      message: string;
+      kind: "success" | "error";
+    } | null>(null),
+    toastTimer = useRef<number | undefined>(undefined);
+  const { state, connected, history } = useAgroBotSocket();
+  const notify = useCallback(
+    (message: string, kind: "success" | "error" = "success") => {
+      setToast({ message, kind });
+      clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+    },
+    [],
+  );
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("agrobot_theme", theme);
+  }, [theme]);
+  useEffect(() => {
+    if (connected)
+      api
+        .getHealth()
+        .then((h) => setAuth(h.auth_enabled))
+        .catch(() => {});
+  }, [connected]);
+  useEffect(() => {
+    if (!connected || auth === null || (auth && !logged)) {
+      setLease(false);
+      return;
+    }
+    let running = true,
+      focused = document.hasFocus() && !document.hidden;
+    let busy = false;
+    const ping = async () => {
+      if (!running || busy || !focused || document.hidden) return;
+      busy = true;
+      try {
+        const status = await api.heartbeat();
+        if (running && focused) setLease(status.active);
+      } catch (e) {
+        if (running) setLease(false);
+        if (e instanceof Error && e.message.includes("authentication")) {
+          sessionStorage.removeItem("agrobot_token");
+          setLogged(false);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    const release = () => {
+      focused = false;
+      setLease(false);
+      void api.release().catch(() => {});
+    };
+    const focus = () => {
+      focused = true;
+      void ping();
+    };
+    const visibility = () => {
+      if (document.hidden) release();
+      else focus();
+    };
+    window.addEventListener("blur", release);
+    window.addEventListener("focus", focus);
+    window.addEventListener("pagehide", release);
+    document.addEventListener("visibilitychange", visibility);
+    void ping();
+    const id = window.setInterval(ping, 400);
+    return () => {
+      running = false;
+      clearInterval(id);
+      window.removeEventListener("blur", release);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("pagehide", release);
+      document.removeEventListener("visibilitychange", visibility);
+      setLease(false);
+    };
+  }, [connected, auth, logged]);
+  useEffect(() => {
+    const callback = () => {
+      if (!document.fullscreenElement) setFull(false);
+    };
+    document.addEventListener("fullscreenchange", callback);
+    return () => document.removeEventListener("fullscreenchange", callback);
+  }, []);
+  const navigate = useCallback((p: string) => {
+    setPage(p);
+    setMobile(false);
+    setFull(false);
+    if (document.fullscreenElement)
+      void document.exitFullscreen().catch(() => {});
+    if (p !== "analytics") setFilter("");
+  }, []);
+  const ready = connected && lease && (!auth || logged);
+  const runtime = state && (
+    <>
+      {!connected && (
+        <Notice danger>
+          Live connection lost. Displayed telemetry may be stale. Operator
+          controls are locked.
+        </Notice>
+      )}
+      {state.safety.estop_latched && (
+        <Notice danger>
+          Emergency stop latched ·{" "}
+          {state.safety.estop_reason || "Operator reset required"}
+        </Notice>
+      )}
+      {page === "overview" && (
+        <Dashboard state={state} connected={connected} onNavigate={navigate} />
+      )}
+      {page === "rover" && (
+        <ManualDrive state={state} ready={ready} notify={notify} />
+      )}
+      {page === "missions" && (
+        <RouteBuilder state={state} ready={ready} notify={notify} />
+      )}
+      {page === "scanner" && (
+        <DiseaseDetection state={state} notify={notify} ready={ready} />
+      )}
+      {page === "spray" && (
+        <SmartSpraying state={state} ready={ready} notify={notify} />
+      )}
+      {page === "hardware" && (
+        <HardwareMonitoring
+          state={state}
+          history={history}
+          connected={connected}
+        />
+      )}
+      {page === "presentation" && (
+        <Presentation
+          state={state}
+          notify={notify}
+          onNavigate={navigate}
+          full={full}
+          setFull={setFull}
+        />
+      )}
+    </>
+  );
+  const independent = [
+    "library",
+    "analytics",
+    "models",
+    "settings",
+    "about",
+  ].includes(page);
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#013230] text-[#f3ebdd] flex flex-col lg:flex-row">
-      {/* Fixed Startup Sidebar */}
-      <aside className="sticky top-0 z-30 border-b border-[#0d5753] bg-[#012321] lg:w-60 lg:h-screen lg:shrink-0 lg:border-b-0 lg:border-r flex flex-col justify-between overflow-hidden">
-        <div>
-          <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#0d5753]">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#ff6a1f] text-[#012321] shadow-lg shadow-[#ff6a1f]/30">
-                <i className="fa-solid fa-seedling text-lg" />
-              </div>
-              <div>
-                <div className="text-sm font-extrabold tracking-tight text-[#f3ebdd]">
-                  AgroBot<span className="text-[#ff6a1f]">.OS</span>
-                </div>
-                <div className="text-[10px] font-medium text-[#d4cab8]">
-                  Autonomous AgTech Rover
-                </div>
-              </div>
-            </div>
+    <div
+      className={
+        "shell " + (full && page === "presentation" ? "presentation-full" : "")
+      }
+    >
+      <aside className={"sidebar " + (mobile ? "open" : "")}>
+        <div className="brand">
+          <div className="brand-mark">
+            <Sprout size={28} strokeWidth={2.25} />
           </div>
-
-          <nav className="flex gap-1 overflow-x-auto p-2 lg:flex-col lg:overflow-visible">
-            {NAV_ITEMS.map((item) => {
-              const active = page === item.id;
-              return (
+          <div>
+            <strong>
+              AgroBot <span style={{ color: "var(--accent)" }}>OS</span>
+            </strong>
+            <small>PRECISION AGRICULTURE</small>
+          </div>
+          <button
+            className="icon-button menu-toggle"
+            title="Close menu"
+            onClick={() => setMobile(false)}
+          >
+            <X size={15} />
+          </button>
+        </div>
+        <nav className="nav" aria-label="Main navigation">
+          {groups.map((g) => (
+            <div key={g.label}>
+              <div className="nav-label">{g.label}</div>
+              {g.items.map((item) => (
                 <button
                   key={item.id}
-                  onClick={() => setPage(item.id)}
-                  className={`flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all ${
-                    active
-                      ? "bg-[#ff6a1f] text-[#012321] shadow-md shadow-[#ff6a1f]/25"
-                      : "text-[#d4cab8] hover:bg-[#02413e] hover:text-[#f3ebdd]"
-                  }`}
+                  aria-current={page === item.id ? "page" : undefined}
+                  className={page === item.id ? "active" : ""}
+                  onClick={() => navigate(item.id)}
                 >
-                  <i className={`${item.icon} w-4 text-center`} />
-                  <span>{item.label}</span>
+                  <item.icon size={18} />
+                  {item.title}
                 </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="hidden lg:block p-3 m-2.5 rounded-xl bg-[#02413e] border border-[#0d5753]">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-[#ff6a1f]">
-            <i className="fa-solid fa-robot mr-1" /> Edge AI Platform
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="brand-mark" style={{ height: 32, width: 32 }}>
+            <Activity size={18} />
           </div>
-          <div className="mt-0.5 text-xs text-[#f3ebdd]/90">
-            Pi 5 + ESP32 + ONNX Vision
-          </div>
-          <div className="text-[10px] text-[#d4cab8]">
-            100% Offline Field Ready
+          <div>
+            <strong>Edge AI platform</strong>
+            <small>Version 2.0 · Local operation</small>
           </div>
         </div>
       </aside>
-
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden">
-        {/* Fixed Top Bar */}
-        <header className="shrink-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#0d5753] bg-[#012321]/95 backdrop-blur px-4 py-2.5 lg:px-5">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold border ${
-                connected
-                  ? "border-[#0d5753] bg-[#02413e] text-[#f3ebdd]"
-                  : "border-red-500/50 bg-red-950/70 text-red-200"
-              }`}
+      <div className="body">
+        <header className="topbar">
+          <div className="topbar-title">
+            <button
+              className="icon-button menu-toggle"
+              title="Menu"
+              onClick={() => setMobile(true)}
             >
-              <i
-                className={`fa-solid fa-circle text-[8px] ${
-                  connected ? "text-[#ff6a1f] animate-pulse" : "text-red-400"
-                }`}
-              />
-              {connected ? "Rover Online" : "Reconnecting..."}
-            </span>
-
-            {state?.simulation_mode && (
-              <span className="rounded-full bg-[#f3ebdd] px-3 py-1 text-[11px] font-bold tracking-wide text-[#013230]">
-                <i className="fa-solid fa-flask mr-1 text-[#ff6a1f]" />
-                SIMULATION MODE
-              </span>
-            )}
+              <Menu size={20} />
+            </button>
+            <span style={{ color: "var(--muted)" }}>AgroBot OS</span>
+            <ChevronRight size={14} color="var(--muted)" />
+            <span>{pages.find((p) => p.id === page)?.title}</span>
           </div>
-
-          <div className="flex items-center gap-2.5">
-            {state?.safety.estop_latched && (
-              <button
-                onClick={() => api.resetEstop()}
-                className="rounded-xl border border-[#ff6a1f] bg-[#ff6a1f]/15 px-3.5 py-2 text-xs font-bold text-[#ff6a1f] hover:bg-[#ff6a1f]/25 transition"
+          <div className="topbar-actions">
+            <Badge tone={connected ? "good" : "danger"}>
+              {connected ? "Live link" : "Disconnected"}
+            </Badge>
+            {state && (
+              <Badge tone={state.simulation_mode ? "warn" : "good"}>
+                {state.simulation_mode ? "SIMULATION" : "HARDWARE"}
+              </Badge>
+            )}
+            {connected && auth === true && !logged && (
+              <form
+                className="login"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    const r = await api.login(pin);
+                    sessionStorage.setItem("agrobot_token", r.token);
+                    setLogged(true);
+                    setPin("");
+                    notify("Operator authenticated");
+                  } catch (e) {
+                    notify(
+                      e instanceof Error ? e.message : "Login failed",
+                      "error",
+                    );
+                  }
+                }}
               >
-                <i className="fa-solid fa-rotate-right mr-1.5" />
-                RESET E-STOP
+                <input
+                  className="input"
+                  type="password"
+                  aria-label="Operator PIN"
+                  placeholder="Operator PIN"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value)}
+                />
+                <button className="button primary">Unlock</button>
+              </form>
+            )}
+            {connected && auth === true && logged && (
+              <button
+                className="button ghost"
+                onClick={() => {
+                  void api.release().catch(() => {});
+                  sessionStorage.removeItem("agrobot_token");
+                  setLogged(false);
+                  setLease(false);
+                }}
+              >
+                Lock
               </button>
             )}
             <button
-              onClick={handleEstop}
-              className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-extrabold tracking-wide text-white shadow-lg shadow-red-950/60 hover:bg-red-500 transition"
+              className="icon-button"
+              title="Toggle theme"
+              aria-label="Toggle light or dark theme"
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
             >
-              <i className="fa-solid fa-triangle-exclamation" />
-              EMERGENCY STOP
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
             </button>
+            {state?.safety.estop_latched && (
+              <Action
+                disabled={!ready}
+                notify={notify}
+                variant="secondary"
+                onClick={api.resetEstop}
+              >
+                Reset E-stop
+              </Action>
+            )}
+            <Action
+              notify={notify}
+              variant="danger"
+              onClick={api.triggerEstop}
+              success="Emergency stop requested"
+            >
+              <ShieldAlert size={16} /> E-STOP
+            </Action>
           </div>
         </header>
-
-        <main className="flex-1 min-h-0 overflow-y-auto p-3 lg:p-4 bg-gradient-to-br from-[#013230] via-[#013230] to-[#012321]">
-          {!state ? (
-            <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-10 text-center text-sm text-[#f3ebdd]">
-              <i className="fa-solid fa-spinner fa-spin mr-2 text-[#ff6a1f]" />
-              Connecting to AgroBot OS...
-            </div>
-          ) : (
-            <>
-              {page === "dashboard" && <Dashboard state={state} onNavigate={setPage} />}
-              {page === "manual" && (
-                <ManualDrive state={state} sendMove={sendMove} sendStop={sendStop} />
-              )}
-              {page === "route" && <RouteBuilder state={state} />}
-              {page === "vision" && <VisionDrive state={state} />}
-              {page === "disease" && <DiseaseDetection state={state} />}
-              {page === "history" && <MissionHistory />}
-              {page === "hardware" && <HardwareMonitoring state={state} history={history} />}
-              {page === "reports" && <Reports />}
-              {page === "settings" && <Settings />}
-            </>
+        <main className="content" id="main-content">
+          {!independent &&
+            (runtime || (
+              <Card title="Connecting to AgroBot OS">
+                <Loading />
+                <Empty
+                  text="Waiting for backend telemetry"
+                  detail="Start the local backend or configure its origin."
+                />
+                <button
+                  className="button primary"
+                  onClick={() => navigate("settings")}
+                >
+                  Connection settings
+                </button>
+              </Card>
+            ))}
+          {page === "library" && (
+            <DiseaseLibrary
+              onHistory={(label) => {
+                setFilter(label);
+                setPage("analytics");
+              }}
+            />
           )}
+          {page === "analytics" && (
+            <Reports key={filter} initialLabel={filter} />
+          )}
+          {page === "models" && <ModelCentre />}
+          {page === "settings" && (
+            <Settings
+              ready={ready}
+              theme={theme}
+              setTheme={setTheme}
+              notify={notify}
+            />
+          )}
+          {page === "about" && <About />}
         </main>
       </div>
+      {toast && <Toast {...toast} />}
     </div>
   );
 }
+export default App;

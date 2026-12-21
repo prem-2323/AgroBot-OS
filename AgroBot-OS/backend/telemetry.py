@@ -1,5 +1,6 @@
 """Hardware telemetry via psutil (no fabricated sensor values)."""
 import platform
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 import psutil
@@ -39,6 +40,8 @@ def collect_system_telemetry() -> Dict[str, Any]:
         "ram_total_gb": round(mem.total / (1024 ** 3), 2),
         "disk_percent": round(float(disk.percent), 1),
         "temperature_c": _read_pi_temperature_c(),
+        "uptime_sec": max(0, int(time.time() - psutil.boot_time())),
+        "disk_free_gb": round(disk.free / (1024 ** 3), 2),
         "platform": platform.system(),
         "arch": platform.machine(),
     }

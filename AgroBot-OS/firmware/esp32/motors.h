@@ -2,6 +2,7 @@
 #define AGROBOT_MOTORS_H
 
 #include <Arduino.h>
+#include <esp_arduino_version.h>
 #include "pins.h"
 #include "safety.h"
 
@@ -38,7 +39,11 @@ inline void writeChannelHardware(const MotorChannel& ch, int speed) {
   if (clamped == 0) {
     digitalWrite(ch.in1Pin, LOW);
     digitalWrite(ch.in2Pin, LOW);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcWrite(ch.pwmPin, 0);
+#else
     ledcWrite(ch.pwmChannel, 0);
+#endif
     return;
   }
 
@@ -50,7 +55,11 @@ inline void writeChannelHardware(const MotorChannel& ch, int speed) {
     digitalWrite(ch.in1Pin, LOW);
     digitalWrite(ch.in2Pin, HIGH);
   }
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(ch.pwmPin, pwmDuty);
+#else
   ledcWrite(ch.pwmChannel, pwmDuty);
+#endif
 }
 
 inline void initChannel(MotorChannel& ch, int in1, int in2, int pwmPin, int pwmCh) {
@@ -69,9 +78,14 @@ inline void initChannel(MotorChannel& ch, int in1, int in2, int pwmPin, int pwmC
   digitalWrite(in1, LOW);
   digitalWrite(in2, LOW);
 
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttachChannel(pwmPin, PWM_FREQ_HZ, PWM_RESOLUTION_BITS, pwmCh);
+  ledcWrite(pwmPin, 0);
+#else
   ledcSetup(pwmCh, PWM_FREQ_HZ, PWM_RESOLUTION_BITS);
   ledcAttachPin(pwmPin, pwmCh);
   ledcWrite(pwmCh, 0);
+#endif
 }
 
 inline void motorsInit(MotorController& mc) {

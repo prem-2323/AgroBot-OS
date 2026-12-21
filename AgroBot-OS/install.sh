@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== AgroBot OS V1 Installer (Raspberry Pi 5 ARM64) ==="
+echo "=== AgroBot OS 2.0 Installer (Raspberry Pi 5 ARM64) ==="
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if [ ! -f "$ROOT_DIR/.env" ]; then
@@ -15,7 +15,7 @@ python3 -m venv "$ROOT_DIR/.venv"
 
 if command -v npm >/dev/null 2>&1; then
   echo "Building React frontend..."
-  (cd "$ROOT_DIR/frontend" && npm install && npm run build)
+  (cd "$ROOT_DIR/frontend" && npm ci && npm run build)
 else
   echo "WARNING: npm not found. Ensure frontend/dist is pre-built before starting."
 fi

@@ -16,6 +16,8 @@
 constexpr int UART_RX_PIN = 16;
 constexpr int UART_TX_PIN = 17;
 constexpr unsigned long UART_BAUD = 115200;
+// Use USB-to-serial on a classic ESP32 DevKit; set false for GPIO UART2.
+constexpr bool USE_USB_SERIAL = true;
 
 // H-Bridge Motor Driver (Differential Drive: Left pair & Right pair)
 // Adjust GPIO assignments to match your verified H-bridge driver.

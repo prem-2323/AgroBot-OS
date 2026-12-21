@@ -24,6 +24,10 @@ inline void writeRelayPin(int pin, bool on) {
 }
 
 inline void relaysInit(RelayController& rc) {
+  writeRelayPin(RELAY_PUMP_PIN, false);
+  writeRelayPin(RELAY_LIGHT_PIN, false);
+  writeRelayPin(RELAY_AUX1_PIN, false);
+  writeRelayPin(RELAY_AUX2_PIN, false);
   pinMode(RELAY_PUMP_PIN, OUTPUT);
   pinMode(RELAY_LIGHT_PIN, OUTPUT);
   pinMode(RELAY_AUX1_PIN, OUTPUT);
@@ -40,6 +44,7 @@ inline void relaysInit(RelayController& rc) {
 }
 
 inline void relaySetPump(RelayController& rc, bool on, unsigned long nowMs) {
+  if (rc.pumpOn == on) return;
   rc.pumpOn = on;
   writeRelayPin(RELAY_PUMP_PIN, on);
   rc.pumpActivatedAtMs = on ? nowMs : 0;

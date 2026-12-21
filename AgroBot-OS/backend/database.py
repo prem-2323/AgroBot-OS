@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -12,16 +13,22 @@ def utc_now_iso() -> str:
 
 
 class Database:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, simulation: Optional[bool] = None):
         self.db_path = Path(db_path)
+        self.simulation = simulation
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -70,19 +77,36 @@ class Database:
                 """
             )
             conn.commit()
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(inspections)")}
+            for name, declaration in {
+                "latency_ms": "REAL",
+                "source": "TEXT NOT NULL DEFAULT 'legacy'",
+                "simulation": "INTEGER",
+            }.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE inspections ADD COLUMN {name} {declaration}")
+            for table in ("missions", "event_logs"):
+                if "simulation" not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN simulation INTEGER")
+            conn.execute("""CREATE TABLE IF NOT EXISTS spray_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
+                simulation INTEGER NOT NULL, action TEXT NOT NULL, duration_sec REAL,
+                inspection_id INTEGER, notes TEXT
+            )""")
+            conn.commit()
 
     def add_event(self, level: str, source: str, message: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT INTO event_logs (timestamp, level, source, message) VALUES (?, ?, ?, ?)",
-                (utc_now_iso(), level.upper(), source, message),
+                "INSERT INTO event_logs (timestamp, level, source, message, simulation) VALUES (?, ?, ?, ?, ?)",
+                (utc_now_iso(), level.upper(), source, message, self.simulation),
             )
             conn.commit()
 
     def get_events(self, limit: int = 100) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, timestamp, level, source, message FROM event_logs ORDER BY id DESC LIMIT ?",
+                "SELECT id, timestamp, level, source, message, simulation FROM event_logs ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -95,15 +119,18 @@ class Database:
         maize_leaf_score: Optional[float],
         image_path: Optional[str],
         notes: Optional[str] = None,
+        latency_ms: Optional[float] = None,
+        source: str = "legacy",
+        simulation: Optional[bool] = None,
     ) -> int:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO inspections
-                (timestamp, status, condition, confidence, maize_leaf_score, image_path, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (timestamp, status, condition, confidence, maize_leaf_score, image_path, notes, latency_ms, source, simulation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (utc_now_iso(), status, condition, confidence, maize_leaf_score, image_path, notes),
+                (utc_now_iso(), status, condition, confidence, maize_leaf_score, image_path, notes, latency_ms, source, simulation),
             )
             conn.commit()
             return int(cur.lastrowid)
@@ -124,6 +151,45 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_inspection(self, inspection_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM inspections WHERE id = ?", (inspection_id,)).fetchone()
+            return dict(row) if row else None
+
+    def add_spray_event(self, simulation: bool, action: str, duration_sec: Optional[float] = None,
+                        inspection_id: Optional[int] = None, notes: str = "") -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO spray_events (timestamp, simulation, action, duration_sec, inspection_id, notes) VALUES (?, ?, ?, ?, ?, ?)",
+                         (utc_now_iso(), simulation, action, duration_sec, inspection_id, notes))
+            conn.commit()
+
+    def get_spray_events(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM spray_events ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def analytics(self, start: str = "", end: str = "9999", label: str = "", environment: str = "") -> Dict[str, Any]:
+        where = "timestamp >= ? AND timestamp < ?"
+        mission_where = "started_at >= ? AND started_at < ?"
+        args = [start, end]
+        mission_args = [start, end]
+        if environment in ("simulation", "hardware"):
+            where += " AND simulation = ?"
+            mission_where += " AND simulation = ?"
+            args.append(int(environment == "simulation"))
+            mission_args.append(int(environment == "simulation"))
+        elif environment == "legacy":
+            where += " AND simulation IS NULL"
+            mission_where += " AND simulation IS NULL"
+        if label:
+            where += " AND COALESCE(condition,status) = ?"
+            args.append(label)
+        with self._lock, self._connect() as conn:
+            inspections = [dict(row) for row in conn.execute(
+                f"SELECT * FROM inspections WHERE {where} ORDER BY id DESC", args)]
+            missions = [dict(row) for row in conn.execute(
+                f"SELECT * FROM missions WHERE {mission_where} ORDER BY id DESC", mission_args)]
+        return {"inspections": inspections, "missions": missions}
+
     def get_disease_stats(self) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
@@ -139,14 +205,19 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_totals(self) -> Dict[str, int]:
+        with self._lock, self._connect() as conn:
+            return {"total_inspections": conn.execute("SELECT COUNT(*) FROM inspections").fetchone()[0],
+                    "total_missions": conn.execute("SELECT COUNT(*) FROM missions").fetchone()[0]}
+
     def start_mission(self, name: str, mode: str, notes: str = "") -> int:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO missions (name, mode, status, started_at, notes)
-                VALUES (?, ?, 'running', ?, ?)
+                INSERT INTO missions (name, mode, status, started_at, notes, simulation)
+                VALUES (?, ?, 'running', ?, ?, ?)
                 """,
-                (name, mode, utc_now_iso(), notes),
+                (name, mode, utc_now_iso(), notes, self.simulation),
             )
             conn.commit()
             return int(cur.lastrowid)

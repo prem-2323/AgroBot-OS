@@ -22,6 +22,7 @@ class SafetyManager:
         self._on_motors_stop = on_motors_stop
 
         self.estop_latched: bool = False
+        self.estop_generation: int = 0
         self.estop_reason: Optional[str] = None
         self.last_manual_cmd_at: float = 0.0
         self.pump_started_at: Optional[float] = None
@@ -30,24 +31,32 @@ class SafetyManager:
     def trigger_estop(self, reason: str = "Operator Emergency Stop") -> None:
         with self._lock:
             self.estop_latched = True
+            self.estop_generation += 1
             self.estop_reason = reason
             self.manual_active = False
             self.pump_started_at = None
-        self._db.add_event("CRITICAL", "safety", f"E-STOP latched: {reason}")
         if self._on_emergency_stop:
             self._on_emergency_stop()
+        self._db.add_event("CRITICAL", "safety", f"E-STOP latched: {reason}")
 
-    def reset_estop(self) -> None:
+    def reset_estop(self, expected_generation: Optional[int] = None) -> bool:
         """Clear E-STOP latch without resuming any prior movement."""
         with self._lock:
+            if expected_generation is not None and expected_generation != self.estop_generation:
+                return False
             self.estop_latched = False
             self.estop_reason = None
             self.manual_active = False
         self._db.add_event("WARNING", "safety", "E-STOP reset (robot remains stationary)")
+        return True
 
     def is_movement_allowed(self) -> bool:
         with self._lock:
             return not self.estop_latched
+
+    def is_motor_allowed(self) -> bool:
+        with self._lock:
+            return not self.estop_latched and self.pump_started_at is None
 
     def clamp_speed(self, speed: int) -> int:
         limit = max(0, min(100, settings.max_motor_speed))

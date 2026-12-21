@@ -1,327 +1,293 @@
-import React, { useEffect, useState } from "react";
-import { api } from "../services/api";
+import { useState } from "react";
+import { Camera as CameraIcon, Download, FileImage, Leaf } from "lucide-react";
+import { api, assetUrl } from "../services/api";
 import { BotStateSnapshot, DiseaseResult, InspectionRecord } from "../types";
+import {
+  Action,
+  Camera,
+  Card,
+  date,
+  Empty,
+  human,
+  Loading,
+  Notice,
+  Notify,
+  pct,
+  ResultStatus,
+  SectionTitle,
+  useData,
+} from "../ui";
 
-export const DiseaseDetection: React.FC<{ state: BotStateSnapshot }> = ({ state }) => {
-  const [result, setResult] = useState<DiseaseResult | null>(state.ai.last_result);
-  const [history, setHistory] = useState<InspectionRecord[]>([]);
-  const [spraySec, setSpraySec] = useState(2.0);
-  const [moveDur, setMoveDur] = useState(2.0);
-  const [moveSpeed, setMoveSpeed] = useState(28);
-  const [maxCycles, setMaxCycles] = useState(5);
-  const [autoSprayWater, setAutoSprayWater] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  const loadHistory = () => {
-    api.getDiseaseHistory().then((d) => setHistory(d.inspections)).catch(() => {});
-  };
-
-  useEffect(() => {
-    if (state.mode !== "ai") {
-      api.setMode("ai").catch(() => {});
-    }
-    loadHistory();
-  }, []);
-
-  const handleInspectLive = async () => {
-    setLoading(true);
-    setStatusMsg(null);
-    try {
-      const res = await api.inspectLive();
-      setResult(res);
-      loadHistory();
-    } catch (e: any) {
-      setStatusMsg(e.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setLoading(true);
-    setStatusMsg(null);
-    try {
-      const res = await api.inspectUpload(file);
-      setResult(res);
-      loadHistory();
-    } catch (err: any) {
-      setStatusMsg(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleApproveSpray = async () => {
-    if (!result?.inspection_id) return;
-    try {
-      await api.approveSpray(result.inspection_id, spraySec);
-      setStatusMsg(`Water spray activated for ${spraySec}s (operator approved).`);
-      loadHistory();
-    } catch (e: any) {
-      setStatusMsg(e.message);
-    }
-  };
-
+export function InspectionTable({ rows }: { rows: InspectionRecord[] }) {
+  if (!rows.length)
+    return (
+      <Empty
+        text="No inspections yet"
+        detail="Scan a leaf or upload a photograph to create records."
+      />
+    );
   return (
-    <div className="space-y-3">
-      <div className="grid gap-3 lg:grid-cols-3">
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5 lg:col-span-2">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#f3ebdd]">
-              <i className="fa-solid fa-camera mr-2 text-[#ff6a1f]" />
-              Maize Leaf Inspection Camera
-            </h2>
-            <div className="flex gap-2">
-              <button
-                disabled={loading}
-                onClick={handleInspectLive}
-                className="flex items-center gap-1.5 rounded-xl bg-[#ff6a1f] px-3.5 py-1.5 text-xs font-extrabold text-[#012321] hover:bg-[#ff7f3f] disabled:opacity-50"
-              >
-                <i className="fa-solid fa-camera" />
-                {loading ? "Analyzing..." : "Capture & Classify"}
-              </button>
-              <label className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#f3ebdd] px-3.5 py-1.5 text-xs font-bold text-[#013230] hover:bg-white">
-                <i className="fa-solid fa-upload" />
-                Upload Leaf
-                <input type="file" accept="image/*" onChange={handleUpload} className="hidden" />
-              </label>
-            </div>
-          </div>
-
-          <div className="overflow-hidden rounded-xl border border-[#0d5753] bg-black h-48 lg:h-[220px]">
-            <img src="/api/camera/stream" alt="AI Leaf Cam" className="h-full w-full object-cover" />
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <div className="rounded-2xl bg-[#f3ebdd] p-3.5 text-[#013230] space-y-2.5 shadow-md">
-            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#ff6a1f]">
-              <i className="fa-solid fa-wand-magic-sparkles" /> ONNX Prediction
-            </div>
-            {result ? (
-              <>
-                <div className="rounded-xl bg-[#013230] p-2.5 text-[#f3ebdd]">
-                  <div className="text-[11px] text-[#d4cab8]">Detected Status</div>
-                  <div className="mt-0.5 text-base font-extrabold">
-                    {result.status === "maize_leaf"
-                      ? result.condition?.replace(/_/g, " ")
-                      : "No Maize Leaf"}
-                  </div>
-                  <div className="mt-0.5 text-xs text-[#ff6a1f] font-semibold">
-                    Confidence: {Math.round((result.confidence || 0) * 100)}% · Leaf Score:{" "}
-                    {result.maize_leaf_score ?? "N/A"}
-                  </div>
-                </div>
-
-                {result.image_path && (
-                  <img
-                    src={result.image_path}
-                    alt="Captured leaf"
-                    className="h-24 w-full rounded-xl border border-[#013230]/20 object-cover"
-                  />
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Result</th>
+            <th>Confidence</th>
+            <th>Latency</th>
+            <th>Source</th>
+            <th>Environment</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id}>
+              <td>{date(r.timestamp)}</td>
+              <td>
+                {r.condition ? (
+                  human(r.condition)
+                ) : (
+                  <ResultStatus status={r.status} />
                 )}
-
-                {result.status === "maize_leaf" && result.condition !== "Healthy" && (
-                  <div className="rounded-xl border border-[#ff6a1f]/40 bg-[#ff6a1f]/10 p-2.5 space-y-2">
-                    <div className="text-xs font-bold text-[#013230]">
-                      <i className="fa-solid fa-spray-can mr-1.5 text-[#ff6a1f]" />
-                      Operator-Approved Water Spray
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={0.5}
-                        max={state.safety.pump_max_duration_sec}
-                        step={0.5}
-                        value={spraySec}
-                        onChange={(e) => setSpraySec(Number(e.target.value))}
-                        className="w-20 rounded-lg border border-[#013230]/30 bg-white px-2 py-1 text-xs font-bold text-[#013230]"
-                      />
-                      <span className="text-xs text-[#013230]/80">sec (water demo)</span>
-                    </div>
-                    <button
-                      disabled={state.safety.estop_latched}
-                      onClick={handleApproveSpray}
-                      className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ff6a1f] py-1.5 text-xs font-extrabold text-[#012321] hover:bg-[#ff7f3f] disabled:opacity-40"
-                    >
-                      <i className="fa-solid fa-droplet" /> Approve &amp; Spray Water
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="text-xs text-[#013230]/75">
-                Click "Capture &amp; Classify" or upload a maize leaf photo to run ONNX inference.
-              </p>
-            )}
-            {statusMsg && <div className="text-xs font-semibold text-[#013230]">{statusMsg}</div>}
-          </div>
-        </div>
-      </div>
-
-      {/* Autonomous Leaf-Detect -> Wait -> Spray -> Move Patrol */}
-      <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-[#f3ebdd]">
-              <i className="fa-solid fa-robot mr-2 text-[#ff6a1f]" />
-              Auto Leaf-Detect → Wait → Spray → Move Patrol
-            </h3>
-            <p className="text-xs text-[#d4cab8]">
-              Stops to inspect leaf with ONNX, sprays water if diseased (with approval or water-demo auto-spray), then moves forward.
-            </p>
-          </div>
-          <span className="rounded-full bg-[#f3ebdd] px-3 py-1 font-mono text-xs font-bold text-[#013230]">
-            {state.ai_patrol.phase.toUpperCase()} · Cycle {state.ai_patrol.cycle}/{state.ai_patrol.max_cycles || maxCycles}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 text-xs">
-          <label className="space-y-1">
-            <span className="text-[#d4cab8]">Move Duration (s)</span>
-            <input
-              type="number"
-              min={0.5}
-              max={15}
-              step={0.5}
-              value={moveDur}
-              onChange={(e) => setMoveDur(Number(e.target.value))}
-              className="w-full rounded-lg border border-[#0d5753] bg-[#012321] px-2.5 py-1 text-[#f3ebdd]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[#d4cab8]">Move Speed (%)</span>
-            <input
-              type="number"
-              min={10}
-              max={state.safety.max_motor_speed}
-              value={moveSpeed}
-              onChange={(e) => setMoveSpeed(Number(e.target.value))}
-              className="w-full rounded-lg border border-[#0d5753] bg-[#012321] px-2.5 py-1 text-[#f3ebdd]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[#d4cab8]">Spray Time (s)</span>
-            <input
-              type="number"
-              min={0.5}
-              max={state.safety.pump_max_duration_sec}
-              step={0.5}
-              value={spraySec}
-              onChange={(e) => setSpraySec(Number(e.target.value))}
-              className="w-full rounded-lg border border-[#0d5753] bg-[#012321] px-2.5 py-1 text-[#f3ebdd]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[#d4cab8]">Cycles</span>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              value={maxCycles}
-              onChange={(e) => setMaxCycles(Number(e.target.value))}
-              className="w-full rounded-lg border border-[#0d5753] bg-[#012321] px-2.5 py-1 text-[#f3ebdd]"
-            />
-          </label>
-          <label className="flex items-center gap-2 pt-4 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoSprayWater}
-              onChange={(e) => setAutoSprayWater(e.target.checked)}
-              className="accent-[#ff6a1f]"
-            />
-            <span className="text-[#f3ebdd] font-medium">Auto-Spray Water Demo</span>
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="text-xs font-medium text-[#ff6a1f]">{state.ai_patrol.message}</div>
-          <div className="flex flex-wrap gap-2">
-            {state.ai_patrol.phase === "awaiting_spray_approval" && (
-              <>
-                <button
-                  onClick={() => api.respondAiPatrol("spray").then(loadHistory)}
-                  className="flex items-center gap-1.5 rounded-xl bg-[#ff6a1f] px-3.5 py-1.5 text-xs font-extrabold text-[#012321] hover:bg-[#ff7f3f]"
-                >
-                  <i className="fa-solid fa-droplet" /> Approve Spray &amp; Move
-                </button>
-                <button
-                  onClick={() => api.respondAiPatrol("skip")}
-                  className="flex items-center gap-1.5 rounded-xl bg-[#f3ebdd] px-3.5 py-1.5 text-xs font-bold text-[#013230]"
-                >
-                  <i className="fa-solid fa-forward-step" /> Skip &amp; Move
-                </button>
-              </>
-            )}
-            {!state.ai_patrol.running ? (
-              <button
-                disabled={state.safety.estop_latched}
-                onClick={() =>
-                  api.startAiPatrol({
-                    move_duration_sec: moveDur,
-                    move_speed: moveSpeed,
-                    spray_duration_sec: spraySec,
-                    auto_spray_water: autoSprayWater,
-                    max_cycles: maxCycles,
-                  })
-                }
-                className="flex items-center gap-1.5 rounded-xl bg-[#ff6a1f] px-4 py-1.5 text-xs font-extrabold text-[#012321] hover:bg-[#ff7f3f] disabled:opacity-40"
-              >
-                <i className="fa-solid fa-play" /> Start Auto Patrol
-              </button>
-            ) : (
-              <button
-                onClick={() => api.stopAiPatrol()}
-                className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-500"
-              >
-                <i className="fa-solid fa-stop" /> Stop Patrol
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Inspection History Table */}
-      <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5">
-        <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#ff6a1f]">
-          <i className="fa-solid fa-list-check mr-1.5" /> Recent Leaf Inspections
-        </h3>
-        <div className="max-h-28 overflow-y-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#0d5753] text-[#d4cab8]">
-              <tr>
-                <th className="py-1.5 pr-3">ID</th>
-                <th className="py-1.5 pr-3">Time</th>
-                <th className="py-1.5 pr-3">Condition</th>
-                <th className="py-1.5 pr-3">Confidence</th>
-                <th className="py-1.5 pr-3">Sprayed</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#0d5753]/50">
-              {history.slice(0, 12).map((row) => (
-                <tr key={row.id}>
-                  <td className="py-1.5 pr-3 font-mono text-[#ff6a1f]">#{row.id}</td>
-                  <td className="py-1.5 pr-3 text-[#d4cab8]">{row.timestamp.slice(0, 19).replace("T", " ")}</td>
-                  <td className="py-1.5 pr-3 font-bold text-[#f3ebdd]">
-                    {row.status === "maize_leaf" ? row.condition?.replace(/_/g, " ") : "No Maize Leaf"}
-                  </td>
-                  <td className="py-1.5 pr-3">{Math.round((row.confidence || 0) * 100)}%</td>
-                  <td className="py-1.5 pr-3">
-                    {row.sprayed ? (
-                      <span className="font-semibold text-[#ff6a1f]">Yes ({row.spray_duration_sec}s)</span>
-                    ) : (
-                      <span className="text-[#d4cab8]/70">No</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+              </td>
+              <td>{pct(r.confidence)}</td>
+              <td>{r.latency_ms == null ? "—" : r.latency_ms + " ms"}</td>
+              <td>{human(r.source)}</td>
+              <td>
+                {r.simulation == null
+                  ? "Legacy"
+                  : r.simulation
+                    ? "Simulation"
+                    : "Hardware"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
-};
+}
+export function DiseaseDetection({
+  state,
+  notify,
+  ready,
+}: {
+  state: BotStateSnapshot;
+  notify: Notify;
+  ready: boolean;
+}) {
+  const [result, setResult] = useState<DiseaseResult | null>(
+      state.ai.last_result,
+    ),
+    [busy, setBusy] = useState(false);
+  const records = useData(api.getDiseaseHistory, 3000);
+  const samples = useData(api.getModels);
+  const [sample, setSample] = useState("");
+  const inspect = async (file?: File) => {
+    setBusy(true);
+    try {
+      const prediction = file
+        ? await api.inspectUpload(file)
+        : await api.inspectLive();
+      setResult(prediction);
+      await records.refresh();
+      notify("Inspection recorded");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Inspection failed", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const shown = result || state.ai.last_result;
+  return (
+    <>
+      <SectionTitle
+        title="AI Crop Scanner"
+        description="Classify a close-up maize leaf using the on-device dual-head ONNX model."
+        actions={
+          <a
+            className="button secondary"
+            href={assetUrl("/api/reports/export.csv")}
+          >
+            <Download size={15} /> Export records
+          </a>
+        }
+      />
+      <Notice>
+        Use a close-up leaf photograph. Uncertain and non-maize images are
+        reported separately. Predictions are screening results and require field
+        confirmation.
+      </Notice>
+      <div className="grid main-grid">
+        <Card
+          title="Capture station"
+          subtitle={
+            state.simulation_mode
+              ? "Generated camera view · uploaded images use real inference"
+              : "USB camera · snapshot inspection"
+          }
+        >
+          <Camera state={state} large />
+          <div className="inline-actions mt">
+            <button
+              className="button primary"
+              disabled={busy || !state.camera.healthy || !state.ai.model_loaded}
+              onClick={() => inspect()}
+            >
+              <CameraIcon size={16} />
+              {busy ? "Analyzing…" : "Capture & classify"}
+            </button>
+            <label className="button secondary">
+              <FileImage size={16} /> Upload image
+              <input
+                type="file"
+                accept="image/*"
+                disabled={busy || !state.ai.model_loaded}
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void inspect(file);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            {state.simulation_mode && state.mode !== "ai" && (
+              <Action
+                variant="secondary"
+                disabled={!ready}
+                notify={notify}
+                onClick={() => api.setMode("ai")}
+              >
+                Show simulated leaf view
+              </Action>
+            )}
+          </div>
+          <div className="fields mt">
+            <label className="field">
+              Held-out dataset example
+              <select
+                value={sample}
+                onChange={(e) => setSample(e.target.value)}
+              >
+                <option value="">Choose example</option>
+                {samples.data?.dataset.classes.map((c: any) => (
+                  <option key={c.name} value={c.image}>
+                    {human(c.name)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div style={{ alignSelf: "end" }}>
+              <Action
+                disabled={!sample || busy || !state.ai.model_loaded}
+                notify={notify}
+                onClick={async () => {
+                  const response = await fetch(assetUrl(sample));
+                  if (!response.ok)
+                    throw new Error("Dataset example unavailable");
+                  await inspect(
+                    new File(
+                      [await response.blob()],
+                      sample.split("/").pop() || "sample.jpg",
+                      { type: "image/jpeg" },
+                    ),
+                  );
+                }}
+              >
+                Analyze example
+              </Action>
+            </div>
+          </div>
+          {!state.ai.model_loaded && (
+            <Notice danger>AI model is unavailable. See diagnostics.</Notice>
+          )}
+        </Card>
+        <Card
+          title="Prediction result"
+          action={<Leaf size={20} color="var(--accent)" />}
+        >
+          {busy ? (
+            <Loading />
+          ) : shown ? (
+            <div className="stack">
+              {shown.image_path && (
+                <img
+                  className="result-image"
+                  src={assetUrl(shown.image_path)}
+                  alt="Inspected image"
+                />
+              )}
+              <div>
+                <ResultStatus status={shown.status} />
+                <h2 style={{ fontSize: 24, marginTop: 7 }}>
+                  {shown.condition
+                    ? human(shown.condition)
+                    : human(shown.status)}
+                </h2>
+                {shown.reason && (
+                  <p style={{ color: "var(--muted)" }}>{shown.reason}</p>
+                )}
+              </div>
+              <div className="label-value">
+                Condition confidence<strong>{pct(shown.confidence)}</strong>
+              </div>
+              <div className="label-value">
+                Maize presence score
+                <strong>{pct(shown.maize_leaf_score)}</strong>
+              </div>
+              <div className="label-value">
+                Inference latency
+                <strong>
+                  {shown.latency_ms == null ? "—" : shown.latency_ms + " ms"}
+                </strong>
+              </div>
+              {shown.top_predictions?.length ? (
+                <div>
+                  <h3 style={{ fontSize: 13, marginBottom: 8 }}>
+                    Top predictions
+                  </h3>
+                  {shown.top_predictions.map((p) => (
+                    <div key={p.condition} style={{ margin: "8px 0" }}>
+                      <div className="label-value">
+                        {human(p.condition)}
+                        <strong>{pct(p.confidence)}</strong>
+                      </div>
+                      <div className="progress">
+                        <i style={{ width: p.confidence * 100 + "%" }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <small>
+                Grad-CAM is unavailable with the exported quantized inference
+                graph. The current model exposes image-level scores.
+              </small>
+            </div>
+          ) : (
+            <Empty
+              text="Ready for inspection"
+              detail="Upload a sample or capture an image."
+            />
+          )}
+        </Card>
+      </div>
+      <Card
+        title="Detection history"
+        className="mt"
+        action={
+          <button className="button ghost" onClick={() => records.refresh()}>
+            Refresh
+          </button>
+        }
+      >
+        {records.error && <Notice danger>{records.error}</Notice>}
+        {records.data ? (
+          <InspectionTable rows={records.data.inspections} />
+        ) : (
+          <Loading />
+        )}
+      </Card>
+    </>
+  );
+}

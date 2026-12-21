@@ -1,19 +1,16 @@
-# AgroBot OS V1 — Troubleshooting Guide
+# Troubleshooting
 
-1. **ESP32 not responding over UART (`/dev/serial0`)**
-   - Verify Pi Physical Pin 8 (TX) connects to ESP32 GPIO16 (RX2) and Pin 10 (RX) to GPIO17 (TX2), with common GND on Pin 6.
-   - Confirm `raspi-config` has serial login shell disabled and serial hardware enabled.
-   - Check `ls -l /dev/serial* /dev/ttyAMA*` and update `AGROBOT_SERIAL_PORT` in `.env`.
+| Symptom | Diagnostic and recovery |
+|---|---|
+| Console reconnecting | Confirm backend running at configured origin; open /api/health; check local firewall and Vite proxy. |
+| Controls locked | Focus the operator tab, authenticate if hardware mode, and ensure another operator does not hold the lease. Reset E-stop only after resolving the fault. |
+| ESP32 offline | Check USB data cable, board power, actual serial device, group permissions, matching firmware and baud. Use /api/health and event logs. Power hardware remains isolated during diagnosis. |
+| E-stop after reconnect | Intentional: firmware is latched off and the link must be acknowledged before manual reset. |
+| USB camera unavailable | Check /dev/video* and active processes; set camera index and restart. Frame age and availability are reported in Hardware Monitor. |
+| Upload fails | Use a decodable JPG/PNG below 10 MiB. Large or invalid files return a structured HTTP error. |
+| Uncertain prediction | Take a clear close-up leaf image, avoid motion blur and inspect conditions with an agricultural specialist. |
+| Motor direction incorrect | With power isolated, verify physical wiring and actual driver/channel direction mapping. Follow hardware bench acceptance. |
+| Theme or connection preference | System Settings applies browser preferences locally. Download a deployment .env for startup configuration. |
+| Pi service failed | Inspect sudo journalctl -u agrobot.service -n 100, environment file, install paths and permissions. |
 
-2. **USB Webcam stream not showing**
-   - Check `ls /dev/video*` on Raspberry Pi 5. Try `AGROBOT_CAMERA_INDEX=0` or `1`.
-   - Ensure no other process is holding the camera device.
-
-3. **Motors spin in the wrong direction**
-   - Swap the two motor leads on that channel's H-bridge output, or swap `IN1`/`IN2` in `firmware/esp32/pins.h`.
-
-4. **Frontend shows "Simulation Mode" on Raspberry Pi**
-   - Edit `.env` and set `AGROBOT_SIMULATION_MODE=false`, then restart `agrobot.service`.
-
-5. **E-STOP stays latched after clearing fault**
-   - This is intentional safety behavior. Click **RESET E-STOP** in the top bar; the robot remains stationary until a new movement command is issued.
+For Python dependency issues recreate or install into the project virtual environment. For frontend setup run npm ci followed by npm run build in frontend. Use the simulation-only Windows launcher before trying hardware.

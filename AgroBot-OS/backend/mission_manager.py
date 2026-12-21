@@ -51,6 +51,9 @@ class MissionManager:
         self._latest_vision_overlay: Optional[bytes] = None
         self._stop_event = threading.Event()
         self._bg_thread: Optional[threading.Thread] = None
+        self._pump_lock = threading.RLock()
+        self._pump_active = False
+        self._pump_generation = 0
 
         # Autonomous AI Leaf-Detect -> Wait -> Spray -> Move Patrol state
         self._patrol_stop = threading.Event()
@@ -121,12 +124,47 @@ class MissionManager:
         return active
 
     def set_pump(self, on: bool) -> bool:
-        if on and not self._safety.is_movement_allowed():
-            raise RuntimeError("Cannot activate pump while E-STOP is latched")
-        self._safety.mark_pump_state(on)
-        self._serial.send_pump(on)
-        self._db.add_event("INFO", "relay", f"Water pump turned {'ON' if on else 'OFF'}")
+        with self._pump_lock:
+            if on and (not self._safety.is_movement_allowed() or
+                       (not settings.simulation_mode and not self._serial.get_status()["connected"])):
+                raise RuntimeError("Pump blocked by safety or communication state")
+            if on and self._pump_active:
+                raise RuntimeError("A spray cycle is already active")
+            if self._pump_active == on:
+                return on
+            self._pump_active = on
+            self._pump_generation += 1
+            self._safety.mark_pump_state(on)
+            if not settings.simulation_mode:
+                self._serial.send_pump(on)
+            self._db.add_spray_event(settings.simulation_mode, "requested_on" if on else "requested_off")
+            self._db.add_event("INFO", "relay", f"{'Simulated spray' if settings.simulation_mode else 'Pump command'} {'ON' if on else 'OFF'}")
         return on
+
+    def get_spray_status(self) -> Dict[str, Any]:
+        with self._pump_lock:
+            return {"active": self._pump_active, "simulation": settings.simulation_mode,
+                    "physical_output_enabled": not settings.simulation_mode}
+
+    def timed_spray(self, seconds: float, inspection_id: Optional[int] = None) -> Dict[str, Any]:
+        dur = max(0.5, min(5.0, settings.pump_max_duration_sec, float(seconds)))
+        if self._route_exec.running or self.vision_active or self.ai_patrol.get("running"):
+            raise RuntimeError("Stop the active mission before initiating manual spray")
+        self._motor.stop()
+        with self._pump_lock:
+            self.set_pump(True)
+            generation = self._pump_generation
+            self._db.add_spray_event(settings.simulation_mode, "timed_request", dur, inspection_id)
+
+        def turn_off() -> None:
+            time.sleep(dur)
+            with self._pump_lock:
+                if self._pump_generation == generation:
+                    self.set_pump(False)
+
+        threading.Thread(target=turn_off, daemon=True).start()
+        return {"inspection_id": inspection_id, "requested": True, "simulation": settings.simulation_mode,
+                "duration_sec": dur}
 
     def set_light(self, on: bool) -> bool:
         self._serial.send_light(on)
@@ -134,20 +172,12 @@ class MissionManager:
         return on
 
     def approve_spray(self, inspection_id: int, duration_sec: float = 2.0) -> Dict[str, Any]:
-        if not self._safety.is_movement_allowed():
-            raise RuntimeError("Cannot spray while E-STOP is latched")
-        dur = max(0.5, min(settings.pump_max_duration_sec, float(duration_sec)))
-        self._motor.stop()
-        self.set_pump(True)
-        self._db.mark_inspection_sprayed(inspection_id, dur)
-        self._db.add_event("INFO", "ai", f"Operator-approved water spray ({dur:.1f}s) for inspection #{inspection_id}")
-
-        def _auto_off() -> None:
-            time.sleep(dur)
-            self.set_pump(False)
-
-        threading.Thread(target=_auto_off, daemon=True).start()
-        return {"inspection_id": inspection_id, "sprayed": True, "duration_sec": dur}
+        row = self._db.get_inspection(inspection_id)
+        if not row or row["status"] != "maize_leaf" or row["condition"] == "Healthy":
+            raise ValueError("A confirmed non-healthy maize inspection is required")
+        if not settings.simulation_mode and (row["simulation"] != 0 or row["source"] != "camera"):
+            raise ValueError("Physical spray requires a local hardware camera inspection")
+        return self.timed_spray(duration_sec, inspection_id)
 
     def get_vision_overlay_jpeg(self) -> Optional[bytes]:
         with self._lock:
@@ -182,7 +212,7 @@ class MissionManager:
                 "auto_spray_water": bool(auto_spray_water),
                 "move_speed": max(10, min(settings.max_motor_speed, int(move_speed))),
                 "move_duration_sec": max(0.5, min(15.0, float(move_duration_sec))),
-                "spray_duration_sec": max(0.5, min(settings.pump_max_duration_sec, float(spray_duration_sec))),
+                "spray_duration_sec": max(0.5, min(5.0, settings.pump_max_duration_sec, float(spray_duration_sec))),
                 "last_inspection": None,
                 "message": "Starting AI Leaf-Inspect & Spray Patrol",
             }
@@ -202,8 +232,7 @@ class MissionManager:
         if self._patrol_thread and self._patrol_thread.is_alive() and threading.current_thread() != self._patrol_thread:
             self._patrol_thread.join(timeout=1.5)
         self._motor.stop()
-        self._serial.send_pump(False)
-        self._safety.mark_pump_state(False)
+        self.set_pump(False)
         with self._lock:
             if self.ai_patrol.get("running"):
                 self.ai_patrol["running"] = False
@@ -242,6 +271,9 @@ class MissionManager:
 
         try:
             for cycle in range(1, max_cycles + 1):
+                if time.monotonic() - t_start >= settings.max_mission_duration_sec:
+                    final_status = "timeout"
+                    break
                 if self._patrol_stop.is_set() or not self._safety.is_movement_allowed():
                     final_status = "estopped" if self._safety.estop_latched else "stopped"
                     break
@@ -280,22 +312,25 @@ class MissionManager:
                                 f"Cycle {cycle}: Detected {result.get('condition')} — waiting for operator spray approval"
                             )
                         self._patrol_decision_event.clear()
-                        while not self._patrol_decision_event.is_set():
+                        approval_deadline = time.monotonic() + 60
+                        while not self._patrol_decision_event.is_set() and time.monotonic() < approval_deadline:
                             if self._patrol_stop.is_set() or not self._safety.is_movement_allowed():
                                 break
                             time.sleep(0.1)
                         if self._patrol_stop.is_set() or not self._safety.is_movement_allowed():
                             final_status = "estopped" if self._safety.estop_latched else "stopped"
                             break
-                        do_spray = self._patrol_decision == "spray"
+                        if not self._patrol_decision_event.is_set():
+                            final_status = "approval_timeout"
+                            break
+                        do_spray = self._patrol_decision_event.is_set() and self._patrol_decision == "spray"
 
                     if do_spray:
                         with self._lock:
                             self.ai_patrol["phase"] = "spraying"
                             self.ai_patrol["message"] = f"Cycle {cycle}: Spraying water for {spray_dur:.1f}s..."
                         self.set_pump(True)
-                        if result.get("inspection_id"):
-                            self._db.mark_inspection_sprayed(result["inspection_id"], spray_dur)
+                        self._db.add_spray_event(settings.simulation_mode, "patrol_request", spray_dur, result.get("inspection_id"))
                         ok = self._sleep_interruptible(spray_dur)
                         self.set_pump(False)
                         if not ok:
@@ -321,6 +356,9 @@ class MissionManager:
                 self._motor.stop()
                 if final_status != "completed":
                     break
+        except Exception as exc:
+            final_status = "failed"
+            self._db.add_event("ERROR", "ai", f"Patrol failed: {exc}")
         finally:
             self._motor.stop()
             self.set_pump(False)
@@ -329,8 +367,7 @@ class MissionManager:
             with self._lock:
                 self.ai_patrol["running"] = False
                 self.ai_patrol["phase"] = final_status
-                if final_status == "completed":
-                    self.ai_patrol["message"] = f"Patrol completed ({max_cycles} cycles in {elapsed}s)"
+                self.ai_patrol["message"] = f"Patrol {final_status} ({elapsed}s)"
             self._db.add_event("INFO", "ai", f"AI Patrol finished: {final_status} ({elapsed}s)")
 
     def _control_loop(self) -> None:

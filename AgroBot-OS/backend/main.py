@@ -3,14 +3,18 @@ import asyncio
 import csv
 import io
 import logging
+import threading
+import json
+from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from PIL import UnidentifiedImageError, Image
 
 from auth import auth_manager, require_operator
 from camera_manager import CameraManager
@@ -19,6 +23,7 @@ from database import Database
 from disease_detection import DiseaseDetector
 from mission_manager import MissionManager
 from motor_control import MotorController
+from operator_control import lease, require_control
 from route_executor import RouteExecutor
 from safety_manager import SafetyManager
 from serial_manager import SerialManager
@@ -35,7 +40,7 @@ logger = logging.getLogger("agrobot")
 # ---------------------------------------------------------------------------
 # Application Services Container
 # ---------------------------------------------------------------------------
-db = Database(settings.db_path)
+db = Database(settings.db_path, simulation=settings.simulation_mode)
 
 serial_mgr: SerialManager
 safety_mgr: SafetyManager
@@ -45,15 +50,16 @@ vision_nav: VisionNavigator
 disease_detector: DiseaseDetector
 route_executor: RouteExecutor
 mission_mgr: MissionManager
+manual_command_lock = threading.Lock()
 
 
 def _on_estop_callback() -> None:
+    serial_mgr.send_estop()
     if route_executor:
         route_executor.stop_route("estopped")
     if mission_mgr:
         mission_mgr.stop_ai_patrol()
         mission_mgr.set_vision_active(False)
-    serial_mgr.send_estop()
 
 
 def _on_comm_fault(reason: str) -> None:
@@ -64,7 +70,7 @@ serial_mgr = SerialManager(db=db, on_comm_fault=_on_comm_fault)
 safety_mgr = SafetyManager(
     db=db,
     on_emergency_stop=_on_estop_callback,
-    on_pump_off=lambda: serial_mgr.send_pump(False),
+    on_pump_off=lambda: mission_mgr.set_pump(False),
     on_motors_stop=lambda: serial_mgr.send_stop(),
 )
 motor_ctrl = MotorController(serial_mgr=serial_mgr, safety=safety_mgr)
@@ -89,26 +95,39 @@ async def lifespan(_: FastAPI):
     serial_mgr.start()
     camera_mgr.start()
     mission_mgr.start()
-    db.add_event("INFO", "system", f"AgroBot OS V1 started (simulation={settings.simulation_mode})")
-    yield
-    mission_mgr.stop()
-    camera_mgr.stop()
-    serial_mgr.stop()
-    db.add_event("INFO", "system", "AgroBot OS V1 stopped cleanly")
+    async def supervise_operator():
+        while True:
+            if lease.release(expired=True):
+                await asyncio.to_thread(stop_on_operator_loss)
+            await asyncio.sleep(0.1)
+
+    supervisor = asyncio.create_task(supervise_operator())
+    db.add_event("INFO", "system", f"AgroBot OS 2.0 started (simulation={settings.simulation_mode})")
+    try:
+        yield
+    finally:
+        supervisor.cancel()
+        mission_mgr.stop()
+        camera_mgr.stop()
+        serial_mgr.stop()
+        db.add_event("INFO", "system", "AgroBot OS 2.0 stopped")
 
 
-app = FastAPI(title="AgroBot OS V1", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="AgroBot OS", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-AgroBot-Client", "X-AgroBot-Sequence"],
 )
 
 settings.captures_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/captures", StaticFiles(directory=str(settings.captures_dir)), name="captures")
+resources = Path(__file__).resolve().parent.parent / "resources"
+if resources.exists():
+    app.mount("/resources", StaticFiles(directory=str(resources)), name="resources")
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +150,7 @@ class MotorMoveRequest(BaseModel):
 
 class RelayRequest(BaseModel):
     on: bool
+    duration_sec: float = Field(default=2.0, ge=0.5, le=5.0)
 
 
 class RouteStepSchema(BaseModel):
@@ -159,6 +179,7 @@ class AIPatrolStartRequest(BaseModel):
     move_speed: int = Field(default=28, ge=10, le=75)
     spray_duration_sec: float = Field(default=2.0, ge=0.5, le=5.0)
     auto_spray_water: bool = False
+    auto_spray_confirmed: bool = False
     max_cycles: int = Field(default=5, ge=1, le=50)
 
 
@@ -169,7 +190,8 @@ class AIPatrolDecisionRequest(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     max_motor_speed: Optional[int] = Field(default=None, ge=10, le=100)
     default_motor_speed: Optional[int] = Field(default=None, ge=10, le=100)
-    pump_max_duration_sec: Optional[float] = Field(default=None, ge=0.5, le=10.0)
+    pump_max_duration_sec: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+    confidence_threshold: Optional[float] = Field(default=None, ge=0.3, le=0.99)
     vision_min_confidence: Optional[float] = Field(default=None, ge=0.1, le=0.95)
     vision_base_speed: Optional[int] = Field(default=None, ge=10, le=60)
 
@@ -179,6 +201,8 @@ def build_state_snapshot() -> Dict[str, Any]:
         "app": settings.app_name,
         "simulation_mode": settings.simulation_mode,
         "mode": mission_mgr.mode,
+        "operator": lease.status(),
+        "spray": mission_mgr.get_spray_status(),
         "vision_active": mission_mgr.vision_active,
         "vision": mission_mgr.last_vision_result,
         "esp32": serial_mgr.get_status(),
@@ -206,7 +230,41 @@ def build_state_snapshot() -> Dict[str, Any]:
 @app.post("/api/auth/login")
 def login(req: LoginRequest):
     token = auth_manager.login(req.pin)
-    return {"token": token, "auth_enabled": settings.auth_enabled}
+    return {"token": token, "auth_enabled": settings.requires_auth}
+
+
+def stop_on_operator_loss() -> None:
+    if (not settings.simulation_mode or safety_mgr.manual_active or route_executor.running or mission_mgr.vision_active
+            or mission_mgr.ai_patrol.get("running") or mission_mgr.get_spray_status()["active"]):
+        safety_mgr.trigger_estop("Operator connection lost")
+
+
+def ensure_actuators_ready() -> None:
+    if not settings.simulation_mode and not serial_mgr.get_status()["connected"]:
+        raise HTTPException(503, "ESP32 is unavailable")
+    if mission_mgr.get_spray_status()["active"]:
+        raise HTTPException(409, "Stop water spraying before moving")
+
+
+@app.post("/api/control/heartbeat", dependencies=[Depends(require_operator)])
+def operator_heartbeat(x_agrobot_client: str = Header(...)):
+    lease.heartbeat(x_agrobot_client)
+    return lease.status()
+
+
+@app.post("/api/control/release", dependencies=[Depends(require_operator)])
+def operator_release(x_agrobot_client: str = Header(...)):
+    if lease.release(x_agrobot_client):
+        stop_on_operator_loss()
+    return lease.status()
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "version": app.version, "simulation": settings.simulation_mode,
+            "auth_enabled": settings.requires_auth, "camera": camera_mgr.get_status(),
+            "esp32": serial_mgr.get_status(), "operator": lease.status(),
+            "model_loaded": disease_detector.model_loaded}
 
 
 @app.get("/api/status")
@@ -214,7 +272,7 @@ def get_status():
     return build_state_snapshot()
 
 
-@app.post("/api/mode", dependencies=[Depends(require_operator)])
+@app.post("/api/mode", dependencies=[Depends(require_control)])
 def set_mode(req: ModeRequest):
     try:
         mode = mission_mgr.switch_mode(req.mode)
@@ -226,12 +284,22 @@ def set_mode(req: ModeRequest):
 # ---------------------------------------------------------------------------
 # Motor, Relay & Safety Endpoints
 # ---------------------------------------------------------------------------
-@app.post("/api/motor/move", dependencies=[Depends(require_operator)])
-def move_motor(req: MotorMoveRequest):
+@app.post("/api/motor/move", dependencies=[Depends(require_control)])
+def move_motor(req: MotorMoveRequest, x_agrobot_client: Optional[str] = Header(None),
+               x_agrobot_sequence: Optional[int] = Header(None, ge=1)):
+    with manual_command_lock:
+        if not lease.accept_motion(x_agrobot_client, x_agrobot_sequence):
+            raise HTTPException(409, "Stale movement command")
+        return dispatch_manual_move(req)
+
+
+def dispatch_manual_move(req: MotorMoveRequest):
     if not safety_mgr.is_movement_allowed():
         raise HTTPException(status_code=409, detail="Movement blocked: E-STOP is latched")
-    if mission_mgr.mode != "manual":
-        mission_mgr.switch_mode("manual")
+    if mission_mgr.mode != "manual" or mission_mgr.get_spray_status()["active"]:
+        raise HTTPException(status_code=409, detail="Select manual mode and stop spraying before driving")
+    if not settings.simulation_mode and not serial_mgr.get_status()["connected"]:
+        raise HTTPException(503, "ESP32 is unavailable")
 
     if req.left is not None and req.right is not None:
         l, r = motor_ctrl.move_differential(req.left, req.right, is_manual=True)
@@ -247,21 +315,32 @@ def move_motor(req: MotorMoveRequest):
 
 
 @app.post("/api/motor/stop", dependencies=[Depends(require_operator)])
-def stop_motor():
-    motor_ctrl.stop()
+def stop_motor(x_agrobot_client: Optional[str] = Header(None),
+               x_agrobot_sequence: Optional[int] = Header(None, ge=1)):
+    with manual_command_lock:
+        lease.accept_motion(x_agrobot_client, x_agrobot_sequence)
+        motor_ctrl.stop()
+    if mission_mgr.mode == "route" and route_executor.running:
+        route_executor.stop_route()
+    if mission_mgr.vision_active:
+        mission_mgr.set_vision_active(False)
+    if mission_mgr.ai_patrol.get("running"):
+        mission_mgr.stop_ai_patrol()
     return {"stopped": True}
 
 
-@app.post("/api/relay/pump", dependencies=[Depends(require_operator)])
+@app.post("/api/relay/pump", dependencies=[Depends(require_control)])
 def control_pump(req: RelayRequest):
     try:
-        state = mission_mgr.set_pump(req.on)
-        return {"pump_on": state}
+        if req.on:
+            return mission_mgr.timed_spray(req.duration_sec)
+        mission_mgr.set_pump(False)
+        return {"active": False, "simulation": settings.simulation_mode}
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@app.post("/api/relay/light", dependencies=[Depends(require_operator)])
+@app.post("/api/relay/light", dependencies=[Depends(require_control)])
 def control_light(req: RelayRequest):
     state = mission_mgr.set_light(req.on)
     return {"light_on": state}
@@ -273,10 +352,14 @@ def emergency_stop():
     return {"estop_latched": True}
 
 
-@app.post("/api/estop/reset", dependencies=[Depends(require_operator)])
+@app.post("/api/estop/reset", dependencies=[Depends(require_control)])
 def reset_estop():
-    safety_mgr.reset_estop()
-    serial_mgr.send_reset_estop()
+    generation = safety_mgr.estop_generation
+    if not serial_mgr.send_reset_estop():
+        raise HTTPException(503, "ESP32 did not acknowledge reset")
+    if not safety_mgr.reset_estop(generation):
+        serial_mgr.send_estop()
+        raise HTTPException(409, "A newer emergency stop was triggered during reset")
     return {"estop_latched": False}
 
 
@@ -307,8 +390,9 @@ def vision_overlay_snapshot():
     return StreamingResponse(io.BytesIO(jpeg), media_type="image/jpeg")
 
 
-@app.post("/api/vision/start", dependencies=[Depends(require_operator)])
+@app.post("/api/vision/start", dependencies=[Depends(require_control)])
 def start_vision_nav():
+    ensure_actuators_ready()
     try:
         if mission_mgr.mode != "vision":
             mission_mgr.switch_mode("vision")
@@ -350,8 +434,9 @@ def delete_route(route_id: int):
     return {"deleted": True}
 
 
-@app.post("/api/routes/execute", dependencies=[Depends(require_operator)])
+@app.post("/api/routes/execute", dependencies=[Depends(require_control)])
 def execute_route(req: RouteExecuteRequest):
+    ensure_actuators_ready()
     try:
         if mission_mgr.mode != "route":
             mission_mgr.switch_mode("route")
@@ -367,6 +452,24 @@ def stop_route():
     return {"stopped": True}
 
 
+@app.post("/api/routes/pause", dependencies=[Depends(require_control)])
+def pause_route():
+    try:
+        route_executor.pause_route()
+        return route_executor.get_status()
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/api/routes/resume", dependencies=[Depends(require_control)])
+def resume_route():
+    try:
+        route_executor.resume_route()
+        return route_executor.get_status()
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
 # ---------------------------------------------------------------------------
 # AI Disease Detection & Spray Approval Endpoints
 # ---------------------------------------------------------------------------
@@ -375,33 +478,45 @@ def inspect_live_frame():
     frame, age_ms = camera_mgr.get_latest_frame()
     if frame is None or age_ms > settings.camera_stale_ms:
         raise HTTPException(status_code=503, detail="Live camera frame unavailable or stale")
+    if route_executor.running or mission_mgr.vision_active or mission_mgr.ai_patrol.get("running"):
+        raise HTTPException(409, "Stop active missions before inspecting a live snapshot")
     motor_ctrl.stop()
     return disease_detector.inspect_bgr_frame(frame, save_capture=True, notes="Live camera inspection")
 
 
 @app.post("/api/disease/inspect-upload", dependencies=[Depends(require_operator)])
 async def inspect_uploaded_image(file: UploadFile = File(...)):
-    data = await file.read()
+    data = await file.read(settings.max_upload_bytes + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Empty image upload")
-    return disease_detector.inspect_image_bytes(data, save_capture=True)
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, "Image exceeds the upload limit")
+    try:
+        return await asyncio.to_thread(disease_detector.inspect_image_bytes, data, True)
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(400, "Invalid or oversized image")
 
 
-@app.post("/api/disease/spray", dependencies=[Depends(require_operator)])
+@app.post("/api/disease/spray", dependencies=[Depends(require_control)])
 def approve_spray(req: SprayApproveRequest):
     try:
         return mission_mgr.approve_spray(req.inspection_id, req.duration_sec)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get("/api/disease/history")
-def disease_history(limit: int = 100):
+def disease_history(limit: int = Query(100, ge=1, le=1000)):
     return {"inspections": db.get_inspections(limit=limit)}
 
 
-@app.post("/api/ai-patrol/start", dependencies=[Depends(require_operator)])
+@app.post("/api/ai-patrol/start", dependencies=[Depends(require_control)])
 def start_ai_patrol(req: AIPatrolStartRequest):
+    ensure_actuators_ready()
+    if req.auto_spray_water and not req.auto_spray_confirmed:
+        raise HTTPException(400, "Confirm automatic water spraying explicitly")
     try:
         return mission_mgr.start_ai_patrol(
             move_duration_sec=req.move_duration_sec,
@@ -420,7 +535,7 @@ def stop_ai_patrol():
     return mission_mgr.get_ai_patrol_status()
 
 
-@app.post("/api/ai-patrol/decision", dependencies=[Depends(require_operator)])
+@app.post("/api/ai-patrol/decision", dependencies=[Depends(require_control)])
 def respond_ai_patrol(req: AIPatrolDecisionRequest):
     try:
         return mission_mgr.respond_ai_patrol(req.decision)
@@ -434,12 +549,12 @@ def respond_ai_patrol(req: AIPatrolDecisionRequest):
 # Missions, Logs, Reports & Settings Endpoints
 # ---------------------------------------------------------------------------
 @app.get("/api/missions")
-def list_missions(limit: int = 100):
+def list_missions(limit: int = Query(100, ge=1, le=1000)):
     return {"missions": db.get_missions(limit=limit)}
 
 
 @app.get("/api/logs")
-def list_logs(limit: int = 100):
+def list_logs(limit: int = Query(100, ge=1, le=1000)):
     return {"logs": db.get_events(limit=limit)}
 
 
@@ -447,17 +562,36 @@ def list_logs(limit: int = 100):
 def reports_summary():
     return {
         "disease_stats": db.get_disease_stats(),
-        "total_inspections": len(db.get_inspections(limit=1000)),
-        "total_missions": len(db.get_missions(limit=1000)),
+        **db.get_totals(),
     }
 
 
+@app.get("/api/analytics")
+def analytics(start: str = "", end: str = "9999", label: str = "",
+              environment: str = Query("", pattern="^(|simulation|hardware|legacy)$")):
+    return db.analytics(start, end, label, environment)
+
+
+@app.get("/api/spray/history")
+def spray_history(limit: int = Query(100, ge=1, le=1000)):
+    return {"events": db.get_spray_events(limit)}
+
+
+@app.get("/api/models")
+def model_information():
+    manifest = resources / "model_information.json"
+    if not manifest.exists():
+        raise HTTPException(503, "Evaluation artifacts unavailable")
+    return json.loads(manifest.read_text(encoding="utf-8"))
+
+
 @app.get("/api/reports/export.csv")
-def export_reports_csv():
-    inspections = db.get_inspections(limit=5000)
+def export_reports_csv(start: str = "", end: str = "9999", label: str = "",
+                       environment: str = Query("", pattern="^(|simulation|hardware|legacy)$")):
+    inspections = db.analytics(start, end, label, environment)["inspections"]
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["id", "timestamp", "status", "condition", "confidence", "maize_leaf_score", "sprayed", "spray_duration_sec", "image_path"])
+    writer.writerow(["id", "timestamp", "status", "condition", "confidence", "maize_leaf_score", "sprayed", "spray_duration_sec", "image_path", "latency_ms", "source", "simulation"])
     for row in inspections:
         writer.writerow([
             row["id"],
@@ -469,6 +603,7 @@ def export_reports_csv():
             row["sprayed"],
             row["spray_duration_sec"],
             row["image_path"] or "",
+            row["latency_ms"], row["source"], row["simulation"],
         ])
     buf.seek(0)
     return StreamingResponse(
@@ -492,11 +627,16 @@ def get_settings():
         "watchdog_timeout_ms": settings.watchdog_timeout_ms,
         "vision_min_confidence": vision_nav.min_confidence,
         "vision_base_speed": vision_nav.base_speed,
-        "auth_enabled": settings.auth_enabled,
+        "auth_enabled": settings.requires_auth,
+        "confidence_threshold": settings.confidence_threshold,
+        "camera_width": settings.camera_width,
+        "camera_height": settings.camera_height,
+        "camera_fps": settings.camera_fps,
+        "leaf_threshold": disease_detector._config.get("leaf_threshold"),
     }
 
 
-@app.post("/api/settings", dependencies=[Depends(require_operator)])
+@app.post("/api/settings", dependencies=[Depends(require_control)])
 def update_settings(req: SettingsUpdateRequest):
     if req.max_motor_speed is not None:
         settings.max_motor_speed = req.max_motor_speed
@@ -504,6 +644,8 @@ def update_settings(req: SettingsUpdateRequest):
         settings.default_motor_speed = req.default_motor_speed
     if req.pump_max_duration_sec is not None:
         settings.pump_max_duration_sec = req.pump_max_duration_sec
+    if req.confidence_threshold is not None:
+        settings.confidence_threshold = req.confidence_threshold
     if req.vision_min_confidence is not None:
         vision_nav.min_confidence = req.vision_min_confidence
     if req.vision_base_speed is not None:
@@ -517,25 +659,22 @@ def update_settings(req: SettingsUpdateRequest):
 # ---------------------------------------------------------------------------
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host")
+    if origin and origin not in settings.cors_origins and origin not in (f"http://{host}", f"https://{host}"):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     stop_rx = asyncio.Event()
 
     async def rx_loop() -> None:
         try:
             while not stop_rx.is_set():
-                msg = await websocket.receive_json()
-                action = msg.get("action")
-                if action == "move" and safety_mgr.is_movement_allowed():
-                    left = int(msg.get("left", 0))
-                    right = int(msg.get("right", 0))
-                    motor_ctrl.move_differential(left, right, is_manual=True)
-                elif action == "stop":
-                    motor_ctrl.stop()
-                elif action == "estop":
-                    safety_mgr.trigger_estop("WebSocket E-STOP")
+                # Telemetry socket is read-only. All actuator commands use the
+                # authenticated, rate-limited HTTP control API.
+                await websocket.receive_text()
         except WebSocketDisconnect:
             stop_rx.set()
-            motor_ctrl.stop()
         except Exception:
             stop_rx.set()
 

@@ -22,7 +22,7 @@ struct SafetyState {
 };
 
 inline void safetyInit(SafetyState& state, unsigned long nowMs) {
-  state.estopLatched = false;
+  state.estopLatched = true;
   state.commTimedOut = true; // Start stationary until Pi establishes heartbeat
   state.lastHeartbeatMs = 0;
   state.lastMotorCmdMs = 0;
@@ -63,6 +63,7 @@ inline bool safetyCheckTimeouts(SafetyState& state, unsigned long nowMs) {
   if (state.lastHeartbeatMs > 0 && (nowMs - state.lastHeartbeatMs) > HEARTBEAT_TIMEOUT_MS) {
     if (!state.commTimedOut) {
       state.commTimedOut = true;
+      state.estopLatched = true;  // A renewed heartbeat must never resume movement.
       state.lastFaultMs = nowMs;
       state.lastFaultReason = "HEARTBEAT_TIMEOUT";
       faultTriggered = true;
@@ -71,6 +72,7 @@ inline bool safetyCheckTimeouts(SafetyState& state, unsigned long nowMs) {
   if (state.lastMotorCmdMs > 0 && (nowMs - state.lastMotorCmdMs) > MOTOR_CMD_EXPIRY_MS) {
     // Movement command expired independently
     faultTriggered = true;
+    state.lastMotorCmdMs = 0;
   }
   return faultTriggered;
 }

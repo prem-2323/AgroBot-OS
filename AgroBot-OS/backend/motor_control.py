@@ -32,7 +32,7 @@ class MotorController:
         return left, right
 
     def move_differential(self, left: int, right: int, is_manual: bool = False) -> Tuple[int, int]:
-        if not self._safety.is_movement_allowed():
+        if not self._safety.is_motor_allowed():
             self.stop()
             return 0, 0
         c_left = self._safety.clamp_speed(left)

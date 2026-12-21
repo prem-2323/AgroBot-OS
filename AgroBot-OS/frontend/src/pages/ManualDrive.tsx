@@ -1,248 +1,370 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { VirtualJoystick } from "../components/VirtualJoystick";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Gamepad2,
+  Lightbulb,
+  Square,
+  RotateCcw,
+  RotateCw,
+  Keyboard,
+  Route,
+  Eye,
+  Leaf,
+} from "lucide-react";
 import { api } from "../services/api";
-import { BotStateSnapshot } from "../types";
+import { BotStateSnapshot, OperatingMode } from "../types";
+import {
+  Action,
+  Badge,
+  Camera,
+  Card,
+  fmt,
+  Notice,
+  Notify,
+  SectionTitle,
+} from "../ui";
 
-interface ManualDriveProps {
-  state: BotStateSnapshot;
-  sendMove: (left: number, right: number) => void;
-  sendStop: () => void;
-}
-
-export const ManualDrive: React.FC<ManualDriveProps> = ({ state, sendMove, sendStop }) => {
-  const [speed, setSpeed] = useState(30);
-  const holdTimer = useRef<number | null>(null);
-  const maxAllowed = state.safety.max_motor_speed;
-
-  const stopHolding = useCallback(() => {
-    if (holdTimer.current !== null) {
-      clearInterval(holdTimer.current);
-      holdTimer.current = null;
-    }
-    sendStop();
-    api.stopMotor().catch(() => {});
-  }, [sendStop]);
-
-  const startHolding = (direction: string) => {
-    if (state.safety.estop_latched) return;
-    api.moveDirection(direction, speed).catch(() => {});
-    if (holdTimer.current !== null) clearInterval(holdTimer.current);
-    holdTimer.current = window.setInterval(() => {
-      api.moveDirection(direction, speed).catch(() => {});
-    }, 150);
-  };
-
-  useEffect(() => {
-    const onBlur = () => stopHolding();
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("blur", onBlur);
-      stopHolding();
-    };
-  }, [stopHolding]);
-
-  useEffect(() => {
-    const activeKeys = new Set<string>();
-    const mapKey = (k: string): string | null => {
-      switch (k.toLowerCase()) {
-        case "w":
-        case "arrowup":
-          return "forward";
-        case "s":
-        case "arrowdown":
-          return "backward";
-        case "a":
-        case "arrowleft":
-          return "rotate_left";
-        case "d":
-        case "arrowright":
-          return "rotate_right";
-        default:
-          return null;
-      }
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || state.safety.estop_latched) return;
-      const dir = mapKey(e.key);
-      if (dir) {
-        activeKeys.add(e.key.toLowerCase());
-        startHolding(dir);
-      } else if (e.key === " ") {
-        e.preventDefault();
-        stopHolding();
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (activeKeys.has(e.key.toLowerCase())) {
-        activeKeys.delete(e.key.toLowerCase());
-        if (activeKeys.size === 0) stopHolding();
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-    };
-  }, [speed, state.safety.estop_latched, stopHolding]);
-
-  const disabled = state.safety.estop_latched;
-
-  return (
-    <div className="grid gap-3 lg:grid-cols-3">
-      <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5 lg:col-span-2">
-        <div className="mb-2.5 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-[#f3ebdd]">
-            <i className="fa-solid fa-video mr-2 text-[#ff6a1f]" />
-            Live Camera View
-          </h2>
-          <span className="rounded-full bg-[#012321] border border-[#0d5753] px-3 py-0.5 font-mono text-xs text-[#ff6a1f]">
-            L: {state.esp32.left_speed}% | R: {state.esp32.right_speed}%
-          </span>
-        </div>
-        <div className="overflow-hidden rounded-xl border border-[#0d5753] bg-black h-64 lg:h-[360px]">
-          <img src="/api/camera/stream" alt="Manual Drive Cam" className="h-full w-full object-cover" />
-        </div>
-        <p className="mt-2 text-xs text-[#d4cab8]">
-          <i className="fa-solid fa-keyboard mr-1.5 text-[#ff6a1f]" />
-          Keyboard: <kbd className="rounded bg-[#012321] border border-[#0d5753] px-1.5 py-0.5 text-[#f3ebdd]">W A S D</kbd> or Arrow keys to drive,{" "}
-          <kbd className="rounded bg-[#012321] border border-[#0d5753] px-1.5 py-0.5 text-[#f3ebdd]">Space</kbd> to stop. Releasing control or losing browser focus stops motors automatically.
-        </p>
-      </div>
-
-      <div className="space-y-3">
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#ff6a1f]">
-              <i className="fa-solid fa-gauge mr-1.5" /> Motor Speed Limit
-            </span>
-            <span className="font-mono text-sm font-extrabold text-[#f3ebdd]">{speed}%</span>
-          </div>
-          <input
-            type="range"
-            min={10}
-            max={maxAllowed}
-            value={speed}
-            onChange={(e) => setSpeed(Number(e.target.value))}
-            className="w-full accent-[#ff6a1f]"
-          />
-          <div className="mt-1 flex justify-between text-[11px] text-[#d4cab8]">
-            <span>10%</span>
-            <span>Safety cap: {maxAllowed}%</span>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5">
-          <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#ff6a1f]">
-            <i className="fa-solid fa-arrows-up-down-left-right mr-1.5" /> Directional Pad
-          </h3>
-          <div className="mx-auto grid w-48 grid-cols-3 gap-1.5">
-            <div />
-            <button
-              disabled={disabled}
-              onPointerDown={() => startHolding("forward")}
-              onPointerUp={stopHolding}
-              onPointerLeave={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-[#0d5753] bg-[#012321] text-[#f3ebdd] active:bg-[#ff6a1f] active:text-[#012321] disabled:opacity-40"
-            >
-              <i className="fa-solid fa-arrow-up text-lg" />
-            </button>
-            <div />
-            <button
-              disabled={disabled}
-              onPointerDown={() => startHolding("rotate_left")}
-              onPointerUp={stopHolding}
-              onPointerLeave={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-[#0d5753] bg-[#012321] text-[#f3ebdd] active:bg-[#ff6a1f] active:text-[#012321] disabled:opacity-40"
-            >
-              <i className="fa-solid fa-rotate-left" />
-            </button>
-            <button
-              onClick={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-red-500/70 bg-red-600/80 text-white hover:bg-red-500"
-            >
-              <i className="fa-solid fa-stop" />
-            </button>
-            <button
-              disabled={disabled}
-              onPointerDown={() => startHolding("rotate_right")}
-              onPointerUp={stopHolding}
-              onPointerLeave={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-[#0d5753] bg-[#012321] text-[#f3ebdd] active:bg-[#ff6a1f] active:text-[#012321] disabled:opacity-40"
-            >
-              <i className="fa-solid fa-rotate-right" />
-            </button>
-            <button
-              disabled={disabled}
-              onPointerDown={() => startHolding("left")}
-              onPointerUp={stopHolding}
-              onPointerLeave={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-[#0d5753] bg-[#012321] text-[#f3ebdd] active:bg-[#ff6a1f] active:text-[#012321] disabled:opacity-40"
-            >
-              <i className="fa-solid fa-arrow-left" />
-            </button>
-            <button
-              disabled={disabled}
-              onPointerDown={() => startHolding("backward")}
-              onPointerUp={stopHolding}
-              onPointerLeave={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-[#0d5753] bg-[#012321] text-[#f3ebdd] active:bg-[#ff6a1f] active:text-[#012321] disabled:opacity-40"
-            >
-              <i className="fa-solid fa-arrow-down text-lg" />
-            </button>
-            <button
-              disabled={disabled}
-              onPointerDown={() => startHolding("right")}
-              onPointerUp={stopHolding}
-              onPointerLeave={stopHolding}
-              className="flex h-12 items-center justify-center rounded-xl border border-[#0d5753] bg-[#012321] text-[#f3ebdd] active:bg-[#ff6a1f] active:text-[#012321] disabled:opacity-40"
-            >
-              <i className="fa-solid fa-arrow-right" />
-            </button>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-3.5">
-          <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#ff6a1f]">
-            <i className="fa-solid fa-gamepad mr-1.5" /> Virtual Joystick
-          </h3>
-          <VirtualJoystick
-            maxSpeed={speed}
-            disabled={disabled}
-            onChange={(l, r) => sendMove(l, r)}
-            onRelease={stopHolding}
-          />
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            disabled={disabled}
-            onClick={() => api.setPump(!state.esp32.pump_on)}
-            className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition ${
-              state.esp32.pump_on
-                ? "border-[#ff6a1f] bg-[#ff6a1f] text-[#012321]"
-                : "border-[#0d5753] bg-[#02413e] text-[#f3ebdd]"
-            }`}
-          >
-            <i className="fa-solid fa-droplet" />
-            Pump {state.esp32.pump_on ? "ON" : "OFF"}
-          </button>
-          <button
-            onClick={() => api.setLight(!state.esp32.light_on)}
-            className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition ${
-              state.esp32.light_on
-                ? "border-[#f3ebdd] bg-[#f3ebdd] text-[#013230]"
-                : "border-[#0d5753] bg-[#02413e] text-[#f3ebdd]"
-            }`}
-          >
-            <i className="fa-solid fa-lightbulb" />
-            Lights {state.esp32.light_on ? "ON" : "OFF"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+const directions: Record<string, [number, number]> = {
+  forward: [1, 1],
+  backward: [-1, -1],
+  left: [-0.7, 0.7],
+  right: [0.7, -0.7],
+  curve_left: [0.45, 1],
+  curve_right: [1, 0.45],
 };
+const modes: { id: OperatingMode; label: string; icon: typeof Gamepad2 }[] = [
+  { id: "manual", label: "Manual", icon: Gamepad2 },
+  { id: "route", label: "Timed route", icon: Route },
+  { id: "vision", label: "Vision guided", icon: Eye },
+  { id: "ai", label: "AI crop care", icon: Leaf },
+];
+
+export function ManualDrive({
+  state,
+  ready,
+  notify,
+}: {
+  state: BotStateSnapshot;
+  ready: boolean;
+  notify: Notify;
+}) {
+  const [speed, setSpeed] = useState(30),
+    [knob, setKnob] = useState({ x: 0, y: 0 });
+  const held = useRef<[number, number] | null>(null),
+    pending = useRef(false),
+    timer = useRef<number | undefined>(undefined),
+    stick = useRef<HTMLDivElement | null>(null);
+  const enabled =
+    ready &&
+    !state.safety.estop_latched &&
+    state.mode === "manual" &&
+    !state.spray.active;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const stop = useCallback(() => {
+    const active = held.current !== null;
+    held.current = null;
+    setKnob({ x: 0, y: 0 });
+    if (timer.current !== undefined) {
+      clearInterval(timer.current);
+      timer.current = undefined;
+    }
+    if (active) void api.stopMotor().catch(() => {});
+  }, []);
+  const send = useCallback(async () => {
+    if (!held.current || pending.current || !enabledRef.current) return;
+    const [l, r] = held.current;
+    pending.current = true;
+    try {
+      await api.moveDifferential(l, r);
+      if (!held.current || !enabledRef.current) await api.stopMotor();
+    } catch (e) {
+      stop();
+      notify(e instanceof Error ? e.message : "Movement failed", "error");
+    } finally {
+      pending.current = false;
+    }
+  }, [stop, notify]);
+  const drive = useCallback(
+    (l: number, r: number) => {
+      if (!enabledRef.current) return;
+      held.current = [Math.round(l * speed), Math.round(r * speed)];
+      if (timer.current === undefined) {
+        void send();
+        timer.current = window.setInterval(send, 120);
+      }
+    },
+    [speed, send],
+  );
+  const direct = (dir: string) => {
+    const [l, r] = directions[dir];
+    drive(l, r);
+  };
+  useEffect(() => {
+    if (!enabled) stop();
+  }, [enabled, stop]);
+  useEffect(() => {
+    const keys: Record<string, string> = {
+      w: "forward",
+      arrowup: "forward",
+      s: "backward",
+      arrowdown: "backward",
+      a: "left",
+      arrowleft: "left",
+      d: "right",
+      arrowright: "right",
+    };
+    const onDown = (event: KeyboardEvent) => {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
+      )
+        return;
+      const key = event.key.toLowerCase();
+      if (key === " ") {
+        event.preventDefault();
+        stop();
+        return;
+      }
+      if (keys[key] && enabledRef.current) {
+        event.preventDefault();
+        if (!event.repeat) {
+          const [l, r] = directions[keys[key]];
+          drive(l, r);
+        }
+      }
+    };
+    const onUp = (event: KeyboardEvent) => {
+      if (keys[event.key.toLowerCase()]) stop();
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", stop);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", stop);
+      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
+    };
+  }, [drive, stop]);
+  const joystick = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!stick.current || !enabled) return;
+    const rect = stick.current.getBoundingClientRect(),
+      rad = 62;
+    let x = event.clientX - rect.left - rect.width / 2,
+      y = event.clientY - rect.top - rect.height / 2;
+    const r = Math.hypot(x, y);
+    if (r > rad) {
+      x = (x / r) * rad;
+      y = (y / r) * rad;
+    }
+    setKnob({ x, y });
+    drive(
+      Math.max(-1, Math.min(1, (-y + x) / rad)),
+      Math.max(-1, Math.min(1, (-y - x) / rad)),
+    );
+  };
+  return (
+    <>
+      <SectionTitle
+        title="Rover Control"
+        description="Drive with a virtual joystick, keyboard or directional controls."
+        actions={
+          <Badge tone={enabled ? "good" : "warn"}>
+            {enabled ? "Controls enabled" : "Controls locked"}
+          </Badge>
+        }
+      />
+      {!enabled && (
+        <Notice>
+          Manual movement needs an active operator connection, manual mode, no
+          running spray and a cleared emergency stop.
+        </Notice>
+      )}
+      <div className="grid main-grid">
+        <Card
+          title="Live rover vision"
+          action={
+            <Badge tone={state.esp32.connected ? "good" : "danger"}>
+              ESP32 {state.esp32.connected ? "online" : "offline"}
+            </Badge>
+          }
+        >
+          <Camera state={state} large />
+          <div className="grid two mt">
+            <div className="label-value">
+              Left PWM
+              <strong>
+                {state.esp32.connected
+                  ? state.esp32.left_speed + "%"
+                  : "Unavailable"}
+              </strong>
+            </div>
+            <div className="label-value">
+              Right PWM
+              <strong>
+                {state.esp32.connected
+                  ? state.esp32.right_speed + "%"
+                  : "Unavailable"}
+              </strong>
+            </div>
+          </div>
+          <div className="label-value">
+            Last acknowledgement
+            <strong>{state.esp32.last_command_ack || "Waiting"}</strong>
+          </div>
+          <div className="label-value">
+            Acknowledgement latency
+            <strong>{fmt(state.esp32.ack_latency_ms, " ms")}</strong>
+          </div>
+          <p className="footer-note">
+            <Keyboard size={15} /> Use WASD or arrow keys. Release controls or
+            space to stop.
+          </p>
+        </Card>
+        <div className="stack">
+          <Card title="Operating mode">
+            <div className="mode-grid">
+              {modes.map((m) => (
+                <button
+                  className={
+                    "mode-button " + (m.id === state.mode ? "active" : "")
+                  }
+                  key={m.id}
+                  disabled={!ready}
+                  onClick={() => {
+                    stop();
+                    api
+                      .setMode(m.id)
+                      .then(() => notify("Mode selected"))
+                      .catch((e) => notify(e.message, "error"));
+                  }}
+                >
+                  <m.icon size={17} />
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </Card>
+          <Card
+            title="Drive controls"
+            subtitle="Signed motor commands · hold to move"
+          >
+            <label className="field">
+              Speed limit {speed}%
+              <input
+                type="range"
+                min={10}
+                max={state.safety.max_motor_speed}
+                value={speed}
+                onChange={(e) => {
+                  stop();
+                  setSpeed(+e.target.value);
+                }}
+              />
+            </label>
+            <div className="control-panel">
+              <div
+                ref={stick}
+                className="joystick"
+                role="application"
+                aria-label="Virtual joystick"
+                onPointerDown={(e) => {
+                  if (enabled) {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    joystick(e);
+                  }
+                }}
+                onPointerMove={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId))
+                    joystick(e);
+                }}
+                onPointerUp={stop}
+                onPointerCancel={stop}
+                onLostPointerCapture={stop}
+              >
+                <div
+                  className="knob"
+                  style={{
+                    transform: "translate(" + knob.x + "px," + knob.y + "px)",
+                  }}
+                />
+              </div>
+              <div className="d-pad">
+                {[
+                  { dir: "", icon: null },
+                  { dir: "forward", icon: ArrowUp },
+                  { dir: "", icon: null },
+                  { dir: "left", icon: RotateCcw },
+                  { dir: "stop", icon: Square },
+                  { dir: "right", icon: RotateCw },
+                  { dir: "curve_left", icon: ArrowLeft },
+                  { dir: "backward", icon: ArrowDown },
+                  { dir: "curve_right", icon: ArrowRight },
+                ].map(({ dir, icon: Icon }, i) =>
+                  Icon ? (
+                    <button
+                      key={i}
+                      title={dir}
+                      aria-label={dir}
+                      disabled={dir !== "stop" && !enabled}
+                      className={
+                        "icon-button " + (dir === "stop" ? "button danger" : "")
+                      }
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        dir === "stop" ? stop() : direct(dir);
+                      }}
+                      onPointerUp={stop}
+                      onPointerCancel={stop}
+                      onLostPointerCapture={stop}
+                    >
+                      <Icon size={20} />
+                    </button>
+                  ) : (
+                    <span key={i} />
+                  ),
+                )}
+              </div>
+            </div>
+            <Action
+              variant="danger"
+              notify={notify}
+              onClick={async () => {
+                stop();
+                await api.stopMotor();
+              }}
+            >
+              <Square size={14} /> Stop movement
+            </Action>
+          </Card>
+          <Card title="Actuators">
+            <div className="inline-actions">
+              <Action
+                disabled={!ready}
+                variant="secondary"
+                notify={notify}
+                onClick={() => api.setLight(!state.esp32.light_on)}
+              >
+                <Lightbulb size={16} /> Lights{" "}
+                {state.esp32.light_on ? "on" : "off"}
+              </Action>
+              <Badge tone={state.spray.active ? "warn" : "neutral"}>
+                Spray {state.spray.active ? "active" : "idle"}
+              </Badge>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}

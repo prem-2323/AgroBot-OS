@@ -11,6 +11,7 @@
 // ============================================================================
 
 HardwareSerial PiSerial(2);
+Stream& controlSerial = USE_USB_SERIAL ? static_cast<Stream&>(Serial) : static_cast<Stream&>(PiSerial);
 
 MotorController motors;
 RelayController relays;
@@ -28,18 +29,18 @@ void setup() {
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, LOW);
 
-  Serial.begin(115200); // Optional USB debug console
-  PiSerial.begin(UART_BAUD, SERIAL_8N1, UART_RX_PIN, UART_TX_PIN);
+  Serial.begin(UART_BAUD);
+  if (!USE_USB_SERIAL) PiSerial.begin(UART_BAUD, SERIAL_8N1, UART_RX_PIN, UART_TX_PIN);
 
   safetyInit(safety, millis());
-  PiSerial.println("READY:AGROBOT_ESP32_V1");
+  controlSerial.println("READY:AGROBOT_ESP32_V2");
 }
 
 void loop() {
   unsigned long nowMs = millis();
 
   // 1. Poll incoming UART commands from Raspberry Pi 5
-  protocolPoll(parser, PiSerial, motors, relays, safety, nowMs);
+  protocolPoll(parser, controlSerial, motors, relays, safety, nowMs);
 
   // 2. Enforce communication watchdog & independent motor command expiry
   if (safetyCheckTimeouts(safety, nowMs)) {
@@ -58,7 +59,7 @@ void loop() {
 
   // 4. Enforce maximum pump activation duration
   if (relaysUpdate(relays, nowMs)) {
-    PiSerial.println("EVENT:PUMP_AUTO_OFF_TIMEOUT");
+    controlSerial.println("EVENT:PUMP_AUTO_OFF_TIMEOUT");
   }
 
   // 5. Heartbeat status LED (fast blink on fault/estop, slow blink when healthy)

@@ -87,8 +87,12 @@ def test_communication_watchdog_timeout(tmp_db):
     serial_mgr._sim_tick()
     st = serial_mgr.get_status()
     assert st["comm_timed_out"] is True
+    assert st["estop_latched"] is True
     assert st["left_speed"] == 0
     assert st["right_speed"] == 0
+    serial_mgr._handle_simulated_command("HEARTBEAT")
+    serial_mgr._handle_simulated_command("MOVE:20:20")
+    assert serial_mgr.get_status()["left_speed"] == 0
 
 
 def test_pump_safety_timeout(tmp_db):
@@ -183,6 +187,7 @@ def test_api_endpoints_and_onnx_inspection():
                 "move_speed": 25,
                 "spray_duration_sec": 1.0,
                 "auto_spray_water": True,
+                "auto_spray_confirmed": True,
                 "max_cycles": 2,
             },
         )
@@ -192,3 +197,158 @@ def test_api_endpoints_and_onnx_inspection():
         r_stop_patrol = client.post("/api/ai-patrol/stop")
         assert r_stop_patrol.status_code == 200
         assert r_stop_patrol.json()["running"] is False
+
+
+def test_v2_inference_lease_and_safety(tmp_db):
+    from main import serial_mgr, safety_mgr, mission_mgr
+    from operator_control import lease
+    from config import BASE_DIR
+
+    settings.simulation_mode = True
+    headers = {"X-AgroBot-Client": "qa-operator"}
+    with TestClient(app) as client:
+        client.post("/api/control/heartbeat", headers=headers).raise_for_status()
+        assert client.post("/api/control/heartbeat", headers={"X-AgroBot-Client": "other"}).status_code == 409
+        client.post("/api/estop/reset", headers=headers).raise_for_status()
+        client.post("/api/mode", json={"mode": "manual"}, headers=headers).raise_for_status()
+        assert client.post("/api/motor/move", json={"left": 20, "right": 20}, headers={"X-AgroBot-Client": "other"}).status_code == 409
+        client.post("/api/motor/move", json={"left": 20, "right": 20}, headers=headers).raise_for_status()
+        client.post("/api/control/release", headers=headers).raise_for_status()
+        assert safety_mgr.estop_latched
+        client.post("/api/control/heartbeat", headers=headers).raise_for_status()
+        client.post("/api/estop/reset", headers=headers).raise_for_status()
+
+        assert client.post("/api/ai-patrol/start", json={"auto_spray_water": True}, headers=headers).status_code == 400
+        result = client.post("/api/relay/pump", json={"on": True, "duration_sec": 0.5}, headers=headers)
+        assert result.status_code == 200 and result.json()["simulation"] is True
+        assert not serial_mgr.get_status()["pump_on"]
+        assert mission_mgr.get_spray_status()["active"]
+        assert client.post("/api/motor/move", json={"left": 20, "right": 20}, headers=headers).status_code == 409
+        time.sleep(.65)
+        assert not mission_mgr.get_spray_status()["active"]
+        assert client.get("/api/spray/history").json()["events"]
+        assert client.post("/api/disease/inspect-upload", files={"file": ("bad.png", b"bad")}).status_code == 400
+        sample = BASE_DIR / "resources" / "samples" / "Common_Rust.jpg"
+        with sample.open("rb") as image:
+            response = client.post("/api/disease/inspect-upload", files={"file": ("sample.jpg", image, "image/jpeg")})
+        assert response.status_code == 200
+        assert response.json()["status"] in {"maize_leaf", "uncertain", "no_maize_leaf"}
+        assert response.json()["latency_ms"] >= 0
+        assert client.get("/api/analytics").json()["inspections"][0]["source"] == "upload"
+        assert client.get("/api/models").json()["int8"]["accuracy"] == 91.67
+        assert client.get("/api/health").json()["simulation"] is True
+        with client.websocket_connect("/ws/telemetry") as web:
+            assert web.receive_json()["simulation_mode"] is True
+        client.post("/api/control/release", headers=headers)
+
+
+def test_priority_queue_drops_pending_motion(tmp_db):
+    serial_mgr = SerialManager(tmp_db)
+    serial_mgr.send_move(30, 30)
+    serial_mgr.send_pump(True)
+    serial_mgr.send_estop()
+    serial_mgr.send_stop()
+    serial_mgr.send_pump(False)
+    serial_mgr.send_move(40, 40)
+    assert list(serial_mgr._queue)[0] == "ESTOP"
+    assert not any(c.startswith("MOVE:") or c == "PUMP:1" for c in serial_mgr._queue)
+
+
+def test_serial_acknowledgement_mock(tmp_db):
+    from collections import deque
+    class FakeSerial:
+        def __init__(self):
+            self.lines = deque([b"EVENT:PUMP_AUTO_OFF_TIMEOUT\n", b"ACK:MOVE:20:20\n"])
+            self.sent = []
+        def write(self, data):
+            self.sent.append(data)
+        def readline(self):
+            return self.lines.popleft() if self.lines else b""
+    serial_mgr = SerialManager(tmp_db)
+    serial_mgr._serial = FakeSerial()
+    assert serial_mgr._exchange("MOVE:20:20") == "ACK:MOVE:20:20"
+    assert serial_mgr._serial.sent == [b"MOVE:20:20\n"]
+    assert serial_mgr.get_status()["ack_latency_ms"] >= 0
+    with pytest.raises(TimeoutError):
+        serial_mgr._exchange("STOP")
+
+
+def test_pause_resume_timed_route(tmp_db):
+    serial_mgr = SerialManager(tmp_db)
+    safety = SafetyManager(tmp_db)
+    executor = RouteExecutor(MotorController(serial_mgr, safety), safety, tmp_db)
+    serial_mgr.start()
+    try:
+        executor.start_route("QA", [{"direction":"forward","speed":25,"duration":0.8}])
+        time.sleep(0.15)
+        executor.pause_route()
+        remaining = executor.get_status()["step_remaining_sec"]
+        time.sleep(0.25)
+        assert executor.get_status()["paused"]
+        assert executor.get_status()["step_remaining_sec"] == remaining
+        assert serial_mgr.get_status()["left_speed"] == 0
+        executor.resume_route()
+        deadline = time.monotonic() + 2
+        while executor.running and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert not executor.running
+        assert tmp_db.get_missions()[0]["status"] == "completed"
+    finally:
+        executor.stop_route()
+        serial_mgr.stop()
+
+
+def test_operator_lease_expiry_and_rate_limit(monkeypatch):
+    from fastapi import HTTPException
+    from operator_control import OperatorLease
+    controller = OperatorLease()
+    controller.heartbeat("operator")
+    for _ in range(30):
+        controller.command("operator")
+    with pytest.raises(HTTPException) as limited:
+        controller.command("operator")
+    assert limited.value.status_code == 429
+    controller.last_seen = time.monotonic() - settings.operator_timeout_sec - 1
+    assert controller.release(expired=True)
+    with pytest.raises(HTTPException):
+        controller.command("operator")
+
+
+def test_hardware_authentication_without_hardware(monkeypatch):
+    from fastapi import HTTPException
+    from auth import AuthManager
+    monkeypatch.setattr(settings, "simulation_mode", False)
+    monkeypatch.setattr(settings, "operator_pin", "local-test-secret")
+    auth = AuthManager()
+    with pytest.raises(HTTPException):
+        auth.verify(None)
+    with pytest.raises(HTTPException):
+        auth.login("incorrect")
+    auth.verify("Bearer " + auth.login("local-test-secret"))
+
+
+def test_new_estop_cannot_be_reset_by_stale_request(tmp_db):
+    safety = SafetyManager(tmp_db)
+    safety.trigger_estop("first")
+    generation = safety.estop_generation
+    safety.trigger_estop("second")
+    assert not safety.reset_estop(generation)
+    assert safety.estop_latched and safety.estop_reason == "second"
+    assert safety.reset_estop(safety.estop_generation)
+
+
+def test_legacy_database_migration(tmp_path):
+    import sqlite3
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("""CREATE TABLE inspections (
+            id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, status TEXT NOT NULL,
+            condition TEXT, confidence REAL, maize_leaf_score REAL, image_path TEXT,
+            sprayed INTEGER NOT NULL DEFAULT 0, spray_duration_sec REAL DEFAULT 0, notes TEXT
+        )""")
+        conn.execute("INSERT INTO inspections (timestamp, status, condition) VALUES ('2026-01-01', 'maize_leaf', 'Healthy')")
+    db = Database(path)
+    legacy = db.get_inspections()[0]
+    assert legacy["condition"] == "Healthy" and legacy["source"] == "legacy"
+    assert legacy["latency_ms"] is None and legacy["simulation"] is None
+    assert db.get_totals()["total_inspections"] == 1

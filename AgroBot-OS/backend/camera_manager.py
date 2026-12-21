@@ -62,13 +62,15 @@ class CameraManager:
 
     def get_status(self) -> dict:
         with self._lock:
-            age_ms = (time.monotonic() - self._last_frame_at) * 1000.0 if self._last_frame_at > 0 else 99999.0
+            age_ms = (time.monotonic() - self._last_frame_at) * 1000.0 if self._last_frame_at > 0 else None
+            resolution = (f"{self._latest_frame.shape[1]}x{self._latest_frame.shape[0]}"
+                          if self._latest_frame is not None else "Unavailable")
             return {
-                "healthy": self._healthy,
+                "healthy": self._healthy and age_ms is not None and age_ms <= settings.camera_stale_ms,
                 "simulation": settings.simulation_mode,
                 "fps": round(self._fps, 1),
-                "frame_age_ms": round(age_ms, 1),
-                "resolution": f"{settings.camera_width}x{settings.camera_height}",
+                "frame_age_ms": round(age_ms, 1) if age_ms is not None else None,
+                "resolution": resolution,
                 "last_error": self._last_error,
             }
 
@@ -101,6 +103,7 @@ class CameraManager:
             if frame is not None:
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if ok:
+                    frame_count += 1
                     with self._lock:
                         self._latest_frame = frame
                         self._latest_jpeg = buf.tobytes()
@@ -112,7 +115,6 @@ class CameraManager:
                     self._healthy = False
                     self._last_error = err or "Camera frame unavailable"
 
-            frame_count += 1
             elapsed_fps = time.monotonic() - fps_start
             if elapsed_fps >= 1.0:
                 with self._lock:

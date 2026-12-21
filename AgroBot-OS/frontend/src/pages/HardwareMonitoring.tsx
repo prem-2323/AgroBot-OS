@@ -1,4 +1,11 @@
-import React from "react";
+import {
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  Thermometer,
+  Video,
+  Wifi,
+} from "lucide-react";
 import {
   CartesianGrid,
   Line,
@@ -8,67 +15,157 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { TelemetryPoint } from "../hooks/useAgroBotSocket";
 import { BotStateSnapshot } from "../types";
-
-interface HardwareMonitoringProps {
+import { TelemetryPoint } from "../hooks/useAgroBotSocket";
+import { Badge, Card, fmt, Metric, Notice, SectionTitle } from "../ui";
+import { chartTooltip } from "./Reports";
+export function HardwareMonitoring({
+  state,
+  history,
+  connected,
+}: {
   state: BotStateSnapshot;
   history: TelemetryPoint[];
-}
-
-export const HardwareMonitoring: React.FC<HardwareMonitoringProps> = ({ state, history }) => {
-  const t = state.telemetry;
-
+  connected: boolean;
+}) {
+  const t = state.telemetry,
+    esp = state.esp32;
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-4">
-          <div className="text-xs font-bold text-[#ff6a1f]">CPU Usage</div>
-          <div className="mt-1 text-2xl font-extrabold text-[#f3ebdd]">{t.cpu_percent}%</div>
-          <div className="text-xs text-[#d4cab8]">{t.platform} · {t.arch}</div>
-        </div>
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-4">
-          <div className="text-xs font-bold text-[#ff6a1f]">Memory (RAM)</div>
-          <div className="mt-1 text-2xl font-extrabold text-[#f3ebdd]">{t.ram_percent}%</div>
-          <div className="text-xs text-[#d4cab8]">{t.ram_used_gb} / {t.ram_total_gb} GB</div>
-        </div>
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-4">
-          <div className="text-xs font-bold text-[#ff6a1f]">CPU Temperature</div>
-          <div className="mt-1 text-2xl font-extrabold text-[#f3ebdd]">
-            {t.temperature_c !== null ? `${t.temperature_c}°C` : "N/A"}
-          </div>
-          <div className="text-xs text-[#d4cab8]">Raspberry Pi thermal sensor</div>
-        </div>
-        <div className="rounded-2xl bg-[#f3ebdd] p-4 text-[#013230]">
-          <div className="text-xs font-extrabold text-[#ff6a1f]">ESP32 UART Link</div>
-          <div className="mt-1 text-2xl font-extrabold">
-            {state.esp32.connected ? "ONLINE" : "OFFLINE"}
-          </div>
-          <div className="text-xs text-[#013230]/75">
-            Ack: {state.esp32.last_ack || "None"}
-          </div>
-        </div>
+    <>
+      <SectionTitle
+        title="Hardware Monitor"
+        description="Live host resource readings, controller acknowledgements and camera availability."
+        actions={
+          <Badge tone={connected ? "good" : "danger"}>
+            {connected ? "Live telemetry" : "Disconnected"}
+          </Badge>
+        }
+      />
+      {state.simulation_mode && (
+        <Notice>
+          CPU, RAM, storage and uptime are measured on the laptop host. ESP32
+          and camera are simulated; controller latency and unsupported sensors
+          are unavailable.
+        </Notice>
+      )}
+      <div className="grid four">
+        <Metric
+          label="CPU utilization"
+          value={t.cpu_percent + "%"}
+          detail={t.platform + " · " + t.arch}
+          icon={<Cpu size={19} />}
+        />
+        <Metric
+          label="RAM utilization"
+          value={t.ram_percent + "%"}
+          detail={t.ram_used_gb + " / " + t.ram_total_gb + " GB"}
+          icon={<MemoryStick size={19} />}
+        />
+        <Metric
+          label="CPU temperature"
+          value={fmt(t.temperature_c, " °C")}
+          detail="Host thermal sensor"
+          icon={<Thermometer size={19} />}
+        />
+        <Metric
+          label="Storage used"
+          value={t.disk_percent + "%"}
+          detail={t.disk_free_gb + " GB free"}
+          icon={<HardDrive size={19} />}
+        />
       </div>
-
-      <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-4">
-        <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#ff6a1f]">
-          Real-Time CPU &amp; RAM Utilization
-        </h3>
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
+      <Card
+        title="CPU and memory utilization"
+        subtitle="Last 60 telemetry snapshots"
+        className="mt"
+      >
+        <div className="chart">
+          <ResponsiveContainer>
             <LineChart data={history}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#0d5753" />
-              <XAxis dataKey="time" stroke="#d4cab8" fontSize={11} />
-              <YAxis domain={[0, 100]} stroke="#d4cab8" fontSize={11} />
-              <Tooltip
-                contentStyle={{ backgroundColor: "#012321", borderColor: "#0d5753", color: "#f3ebdd" }}
+              <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+              <XAxis dataKey="time" />
+              <YAxis domain={[0, 100]} />
+              <Tooltip contentStyle={chartTooltip} />
+              <Line
+                type="monotone"
+                dataKey="cpu"
+                name="CPU %"
+                stroke="#34d399"
+                dot={false}
+                strokeWidth={2}
               />
-              <Line type="monotone" dataKey="cpu" stroke="#ff6a1f" strokeWidth={2.5} dot={false} name="CPU %" />
-              <Line type="monotone" dataKey="ram" stroke="#f3ebdd" strokeWidth={2} dot={false} name="RAM %" />
+              <Line
+                type="monotone"
+                dataKey="ram"
+                name="RAM %"
+                stroke="#38bdf8"
+                dot={false}
+                strokeWidth={2}
+              />
             </LineChart>
           </ResponsiveContainer>
         </div>
+      </Card>
+      <div className="grid two mt">
+        <Card
+          title="ESP32 communications"
+          action={<Wifi size={19} color="var(--accent)" />}
+        >
+          <div className="label-value">
+            Connection<strong>{esp.connected ? "Connected" : "Offline"}</strong>
+          </div>
+          <div className="label-value">
+            Port<strong>{esp.port}</strong>
+          </div>
+          <div className="label-value">
+            Heartbeats<strong>{esp.heartbeat_count}</strong>
+          </div>
+          <div className="label-value">
+            ACK round trip<strong>{fmt(esp.ack_latency_ms, " ms")}</strong>
+          </div>
+          <div className="label-value">
+            Last acknowledgement<strong>{esp.last_ack || "Unavailable"}</strong>
+          </div>
+          <div className="label-value">
+            Last command<strong>{esp.last_command_ack || "Unavailable"}</strong>
+          </div>
+          <div className="label-value">
+            Watchdog
+            <strong>{esp.comm_timed_out ? "Timed out" : "Clear"}</strong>
+          </div>
+          {esp.last_error && <Notice danger>{esp.last_error}</Notice>}
+        </Card>
+        <Card
+          title="Camera and host diagnostics"
+          action={<Video size={19} color="var(--accent)" />}
+        >
+          <div className="label-value">
+            Camera
+            <strong>
+              {state.camera.healthy ? "Available" : "Unavailable"}
+            </strong>
+          </div>
+          <div className="label-value">
+            Resolution<strong>{state.camera.resolution}</strong>
+          </div>
+          <div className="label-value">
+            Frame rate<strong>{state.camera.fps} FPS</strong>
+          </div>
+          <div className="label-value">
+            Frame age<strong>{state.camera.frame_age_ms} ms</strong>
+          </div>
+          <div className="label-value">
+            Host uptime
+            <strong>
+              {Math.floor(t.uptime_sec / 3600)}h{" "}
+              {Math.floor((t.uptime_sec % 3600) / 60)}m
+            </strong>
+          </div>
+          {state.camera.last_error && (
+            <Notice danger>{state.camera.last_error}</Notice>
+          )}
+        </Card>
       </div>
-    </div>
+    </>
   );
-};
+}

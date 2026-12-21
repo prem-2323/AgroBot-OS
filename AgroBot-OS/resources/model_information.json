@@ -1,0 +1,349 @@
+{
+  "dataset": {
+    "total": 4880,
+    "train": 3415,
+    "validation": 733,
+    "test": 732,
+    "cross_split_groups": 0,
+    "near_duplicate_pairs": 18,
+    "excluded": 8,
+    "classes": [
+      {
+        "name": "Common_Rust",
+        "count": 1306,
+        "train": 914,
+        "validation": 195,
+        "test": 197,
+        "image": "/resources/samples/Common_Rust.jpg",
+        "source_image": "test/Common_Rust/kgl_00009_f21fd220.jpg"
+      },
+      {
+        "name": "Leaf_Blight",
+        "count": 1244,
+        "train": 871,
+        "validation": 187,
+        "test": 186,
+        "image": "/resources/samples/Leaf_Blight.jpg",
+        "source_image": "test/Leaf_Blight/kgl_01309_c3513a42.jpg"
+      },
+      {
+        "name": "Leaf_Spot",
+        "count": 672,
+        "train": 470,
+        "validation": 102,
+        "test": 100,
+        "image": "/resources/samples/Leaf_Spot.jpg",
+        "source_image": "test/Leaf_Spot/kgl_02455_0e0cf93f.jpg"
+      },
+      {
+        "name": "Maize_Streak_Virus",
+        "count": 98,
+        "train": 68,
+        "validation": 15,
+        "test": 15,
+        "image": "/resources/samples/Maize_Streak_Virus.jpg",
+        "source_image": "test/Maize_Streak_Virus/ccmt_04795_5c17d203.jpg"
+      },
+      {
+        "name": "Fall_Armyworm",
+        "count": 100,
+        "train": 70,
+        "validation": 15,
+        "test": 15,
+        "image": "/resources/samples/Fall_Armyworm.jpg",
+        "source_image": "test/Fall_Armyworm/ccmt_04187_31e26623.jpg"
+      },
+      {
+        "name": "Grasshopper",
+        "count": 100,
+        "train": 70,
+        "validation": 15,
+        "test": 15,
+        "image": "/resources/samples/Grasshopper.jpg",
+        "source_image": "test/Grasshopper/ccmt_04286_15a63bb8.jpg"
+      },
+      {
+        "name": "Leaf_Beetle",
+        "count": 100,
+        "train": 70,
+        "validation": 15,
+        "test": 15,
+        "image": "/resources/samples/Leaf_Beetle.jpg",
+        "source_image": "test/Leaf_Beetle/ccmt_04482_25d0cebd.jpg"
+      },
+      {
+        "name": "Healthy",
+        "count": 1260,
+        "train": 882,
+        "validation": 189,
+        "test": 189,
+        "image": "/resources/samples/Healthy.jpg",
+        "source_image": "test/Healthy/kgl_03022_97657260.jpg"
+      }
+    ],
+    "verified_images": 4880,
+    "sha256_mismatches": 0
+  },
+  "original": {
+    "name": "MobileNetV2 FP32",
+    "accuracy": 93.03,
+    "macro_f1": 92.45,
+    "weighted_f1": 93.17,
+    "bytes": 8915168,
+    "test_count": 732,
+    "confusion_matrix": "/resources/baseline_confusion.png",
+    "class_metrics": [
+      {
+        "label": "Common_Rust",
+        "precision": 0.9945,
+        "recall": 0.9239,
+        "f1": 0.9579,
+        "support": 197
+      },
+      {
+        "label": "Fall_Armyworm",
+        "precision": 1.0,
+        "recall": 0.8667,
+        "f1": 0.9286,
+        "support": 15
+      },
+      {
+        "label": "Grasshopper",
+        "precision": 0.8824,
+        "recall": 1.0,
+        "f1": 0.9375,
+        "support": 15
+      },
+      {
+        "label": "Healthy",
+        "precision": 0.9947,
+        "recall": 0.9894,
+        "f1": 0.992,
+        "support": 189
+      },
+      {
+        "label": "Leaf_Beetle",
+        "precision": 1.0,
+        "recall": 0.9333,
+        "f1": 0.9655,
+        "support": 15
+      },
+      {
+        "label": "Leaf_Blight",
+        "precision": 0.9061,
+        "recall": 0.8817,
+        "f1": 0.8937,
+        "support": 186
+      },
+      {
+        "label": "Leaf_Spot",
+        "precision": 0.7778,
+        "recall": 0.91,
+        "f1": 0.8387,
+        "support": 100
+      },
+      {
+        "label": "Maize_Streak_Virus",
+        "precision": 0.7895,
+        "recall": 1.0,
+        "f1": 0.8824,
+        "support": 15
+      }
+    ]
+  },
+  "int8": {
+    "name": "MobileNetV2 INT8 dual head",
+    "accuracy": 91.67,
+    "bytes": 2747016,
+    "test_count": 732,
+    "evaluation": {
+      "training_gpu": "NVIDIA GeForce RTX 3050 Laptop GPU",
+      "selected_epoch": 27,
+      "fp32_bytes": 9238144,
+      "int8_bytes": 2747016,
+      "validation": {
+        "maize_count": 733,
+        "maize_accepted": 730,
+        "condition_correct_before_rejection": 671,
+        "maize_accepted_and_correct": 669,
+        "non_maize": {
+          "bean_leaf": {
+            "rejected": 133,
+            "total": 133
+          },
+          "everyday": {
+            "rejected": 397,
+            "total": 400
+          }
+        }
+      },
+      "test": {
+        "maize_count": 732,
+        "maize_accepted": 732,
+        "condition_correct_before_rejection": 671,
+        "maize_accepted_and_correct": 671,
+        "non_maize": {
+          "bean_leaf": {
+            "rejected": 128,
+            "total": 128
+          },
+          "everyday": {
+            "rejected": 395,
+            "total": 400
+          }
+        }
+      }
+    },
+    "confusion_matrix": "/resources/int8_confusion.png",
+    "leaf_threshold": 0.11861196160316467,
+    "class_metrics_maize_only": [
+      {
+        "label": "Common_Rust",
+        "precision": 1.0,
+        "recall": 0.9187817258883249,
+        "f1": 0.9576719576719577,
+        "support": 197
+      },
+      {
+        "label": "Fall_Armyworm",
+        "precision": 0.9090909090909091,
+        "recall": 0.6666666666666666,
+        "f1": 0.7692307692307692,
+        "support": 15
+      },
+      {
+        "label": "Grasshopper",
+        "precision": 0.8823529411764706,
+        "recall": 1.0,
+        "f1": 0.9375,
+        "support": 15
+      },
+      {
+        "label": "Healthy",
+        "precision": 0.9946236559139785,
+        "recall": 0.9788359788359788,
+        "f1": 0.9866666666666666,
+        "support": 189
+      },
+      {
+        "label": "Leaf_Beetle",
+        "precision": 1.0,
+        "recall": 0.9333333333333333,
+        "f1": 0.9655172413793104,
+        "support": 15
+      },
+      {
+        "label": "Leaf_Blight",
+        "precision": 0.8578680203045685,
+        "recall": 0.9086021505376344,
+        "f1": 0.8825065274151435,
+        "support": 186
+      },
+      {
+        "label": "Leaf_Spot",
+        "precision": 0.7735849056603774,
+        "recall": 0.82,
+        "f1": 0.796116504854369,
+        "support": 100
+      },
+      {
+        "label": "Maize_Streak_Virus",
+        "precision": 0.75,
+        "recall": 1.0,
+        "f1": 0.8571428571428571,
+        "support": 15
+      }
+    ]
+  },
+  "benchmark": {
+    "host": "Windows-10-10.0.26340-SP0",
+    "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "runtime": "1.32.0",
+    "provider": "CPUExecutionProvider",
+    "threads": 4,
+    "input": "One preprocessed held-out maize image; model load and decoding excluded",
+    "results": {
+      "original": {
+        "median_ms": 4.24,
+        "p95_ms": 5.53,
+        "runs": 30
+      },
+      "int8": {
+        "median_ms": 9.43,
+        "p95_ms": 11.05,
+        "runs": 30
+      }
+    }
+  },
+  "tensors": {
+    "original": {
+      "input": {
+        "name": "input",
+        "shape": [
+          "batch_size",
+          3,
+          224,
+          224
+        ],
+        "type": "tensor(float)"
+      },
+      "outputs": [
+        {
+          "name": "probabilities",
+          "shape": [
+            "batch_size",
+            8
+          ],
+          "type": "tensor(float)"
+        }
+      ]
+    },
+    "int8": {
+      "input": {
+        "name": "image",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ],
+        "type": "tensor(float)"
+      },
+      "outputs": [
+        {
+          "name": "conditions",
+          "shape": [
+            1,
+            8
+          ],
+          "type": "tensor(float)"
+        },
+        {
+          "name": "maize_leaf",
+          "shape": [
+            1,
+            1
+          ],
+          "type": "tensor(float)"
+        }
+      ]
+    }
+  },
+  "sources": [
+    "Maize_Combined_Dataset/DATASET_SUMMARY_REPORT.md",
+    "Maize_Combined_Dataset/model_evaluation_report.md",
+    "Raspberry Pi 5/evaluation.json",
+    "Raspberry Pi 5/model.json"
+  ],
+  "local_holdout_check": {
+    "original_correct": 681,
+    "int8_leaf_accepted": 732,
+    "int8_correct": 671,
+    "v2_accepted": 691,
+    "v2_correct": 646,
+    "v2_uncertain": 41,
+    "v2_no_maize_leaf": 0,
+    "images": 732,
+    "confidence_threshold": 0.65
+  }
+}

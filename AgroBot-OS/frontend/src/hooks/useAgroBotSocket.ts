@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { BotStateSnapshot, TelemetryState } from "../types";
+import { useEffect, useState } from "react";
+import { BotStateSnapshot } from "../types";
+import { backendUrl } from "../services/api";
 
 export interface TelemetryPoint {
   time: string;
@@ -7,76 +8,67 @@ export interface TelemetryPoint {
   ram: number;
   temp: number | null;
 }
-
 export function useAgroBotSocket() {
   const [state, setState] = useState<BotStateSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
-  const wsRef = useRef<WebSocket | null>(null);
-
   useEffect(() => {
-    let closed = false;
-    let retryTimer: number | undefined;
-
+    let disposed = false,
+      socket: WebSocket | undefined,
+      retry: number | undefined,
+      lastSnapshot = 0;
     const connect = () => {
-      if (closed) return;
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/telemetry`);
-      wsRef.current = ws;
-
-      ws.onopen = () => setConnected(true);
-      ws.onclose = () => {
-        setConnected(false);
-        if (!closed) {
-          retryTimer = window.setTimeout(connect, 1500);
-        }
+      if (disposed) return;
+      const url = new URL(backendUrl() || location.origin);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.pathname = "/ws/telemetry";
+      socket = new WebSocket(url.toString());
+      socket.onopen = () => {
+        lastSnapshot = Date.now();
       };
-      ws.onerror = () => ws.close();
-      ws.onmessage = (evt) => {
+      socket.onmessage = (event) => {
+        if (disposed) return;
         try {
-          const data: BotStateSnapshot = JSON.parse(evt.data);
-          setState(data);
-          const t: TelemetryState = data.telemetry;
-          const nowLabel = new Date().toLocaleTimeString([], {
-            hour12: false,
-            minute: "2-digit",
-            second: "2-digit",
-          });
+          const snapshot: BotStateSnapshot = JSON.parse(event.data);
+          lastSnapshot = Date.now();
+          setState(snapshot);
+          setConnected(true);
           setHistory((prev) => [
-            ...prev.slice(-49),
-            { time: nowLabel, cpu: t.cpu_percent, ram: t.ram_percent, temp: t.temperature_c },
+            ...prev.slice(-59),
+            {
+              time: new Date().toLocaleTimeString(),
+              cpu: snapshot.telemetry.cpu_percent,
+              ram: snapshot.telemetry.ram_percent,
+              temp: snapshot.telemetry.temperature_c,
+            },
           ]);
         } catch {
-          // ignore malformed frame
+          /* malformed snapshot ignored */
         }
       };
+      socket.onerror = () => socket?.close();
+      socket.onclose = () => {
+        if (disposed) return;
+        setConnected(false);
+        if (!disposed) retry = window.setTimeout(connect, 1200);
+      };
     };
-
     connect();
+    const freshness = window.setInterval(() => {
+      if (
+        socket?.readyState === WebSocket.OPEN &&
+        Date.now() - lastSnapshot > 2000
+      ) {
+        setConnected(false);
+        socket.close();
+      }
+    }, 500);
     return () => {
-      closed = true;
-      if (retryTimer) clearTimeout(retryTimer);
-      wsRef.current?.close();
+      disposed = true;
+      socket?.close();
+      clearTimeout(retry);
+      clearInterval(freshness);
     };
   }, []);
-
-  const sendMove = useCallback((left: number, right: number) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ action: "move", left, right }));
-    }
-  }, []);
-
-  const sendStop = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ action: "stop" }));
-    }
-  }, []);
-
-  const sendEstop = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ action: "estop" }));
-    }
-  }, []);
-
-  return { state, connected, history, sendMove, sendStop, sendEstop };
+  return { state, connected, history };
 }

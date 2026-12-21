@@ -33,7 +33,10 @@ class DiseaseDetector:
         self.last_result: Optional[Dict[str, Any]] = None
 
         settings.captures_dir.mkdir(parents=True, exist_ok=True)
-        self._load_model()
+        try:
+            self._load_model()
+        except Exception as exc:
+            self._db.add_event("ERROR", "ai", f"Failed to initialize inference: {exc}")
 
     def _load_model(self) -> None:
         model_json_path = settings.models_dir / "model.json"
@@ -100,26 +103,29 @@ class DiseaseDetector:
                     "maize_leaf_score": round(leaf_score, 5),
                     "latency_ms": latency_ms,
                 }
-            idx = int(conditions[0].argmax())
-            conf = float(conditions[0, idx])
-            cond = classes[idx] if idx < len(classes) else f"class_{idx}"
-            return {
-                "status": "maize_leaf",
-                "condition": cond,
-                "confidence": round(conf, 5),
-                "maize_leaf_score": round(leaf_score, 5),
-                "latency_ms": latency_ms,
-            }
-
-        probs = outputs[0][0]
-        idx = int(probs.argmax())
-        cond = classes[idx] if idx < len(classes) else f"class_{idx}"
+            probs = conditions[0]
+        else:
+            logits = outputs[0][0]
+            if np.all(logits >= 0) and np.isclose(logits.sum(), 1.0, atol=1e-3):
+                probs = logits
+            else:
+                exp = np.exp(logits - np.max(logits))
+                probs = exp / exp.sum()
+            leaf_score = None
+        order = np.argsort(probs)[::-1][:3]
+        predictions = [{"condition": classes[i] if i < len(classes) else f"class_{i}",
+                        "confidence": round(float(probs[i]), 5)} for i in order]
+        best = predictions[0]
+        confident = best["confidence"] >= settings.confidence_threshold
         return {
-            "status": "maize_leaf",
-            "condition": cond,
-            "confidence": round(float(probs[idx]), 5),
-            "maize_leaf_score": 1.0,
+            "status": "maize_leaf" if confident else "uncertain",
+            "condition": best["condition"] if confident else None,
+            "confidence": best["confidence"],
+            "top_predictions": predictions,
+            "maize_leaf_score": round(leaf_score, 5) if leaf_score is not None else None,
             "latency_ms": latency_ms,
+            "confidence_threshold": settings.confidence_threshold,
+            "reason": None if confident else "Below the configured confidence threshold",
         }
 
     def inspect_bgr_frame(self, frame: np.ndarray, save_capture: bool = True, notes: str = "") -> Dict[str, Any]:
@@ -141,10 +147,14 @@ class DiseaseDetector:
             maize_leaf_score=result.get("maize_leaf_score"),
             image_path=image_rel_path,
             notes=notes,
+            latency_ms=result.get("latency_ms"), source="camera",
+            simulation=settings.simulation_mode,
         )
         result["inspection_id"] = inspection_id
         result["image_path"] = image_rel_path
         result["timestamp"] = datetime.now(timezone.utc).isoformat()
+        result["simulation"] = settings.simulation_mode
+        result["source"] = "camera"
         self.last_result = result
         return result
 
@@ -169,9 +179,13 @@ class DiseaseDetector:
             maize_leaf_score=result.get("maize_leaf_score"),
             image_path=image_rel_path,
             notes="Uploaded image inspection",
+            latency_ms=result.get("latency_ms"), source="upload",
+            simulation=settings.simulation_mode,
         )
         result["inspection_id"] = inspection_id
         result["image_path"] = image_rel_path
         result["timestamp"] = datetime.now(timezone.utc).isoformat()
+        result["simulation"] = settings.simulation_mode
+        result["source"] = "upload"
         self.last_result = result
         return result

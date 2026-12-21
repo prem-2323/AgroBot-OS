@@ -1,245 +1,427 @@
-import React, { useEffect, useState } from "react";
+import { useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  Eye,
+  Pause,
+  Play,
+  Plus,
+  Save,
+  Square,
+  Trash2,
+} from "lucide-react";
 import { api } from "../services/api";
-import { BotStateSnapshot, RouteStep, SavedRoute } from "../types";
+import { BotStateSnapshot, RouteStep } from "../types";
+import {
+  Action,
+  Badge,
+  Camera,
+  Card,
+  Empty,
+  human,
+  Notice,
+  Notify,
+  pct,
+  SectionTitle,
+  useData,
+} from "../ui";
 
-const DEFAULT_STEPS: RouteStep[] = [
+const initial: RouteStep[] = [
   { direction: "forward", speed: 30, duration: 2 },
-  { direction: "right", speed: 30, duration: 2 },
+  { direction: "right", speed: 25, duration: 1 },
   { direction: "forward", speed: 30, duration: 2 },
-  { direction: "stop", speed: 0, duration: 2 },
+  { direction: "stop", speed: 0, duration: 1 },
 ];
-
-export const RouteBuilder: React.FC<{ state: BotStateSnapshot }> = ({ state }) => {
-  const [name, setName] = useState("Field Row Demo");
-  const [steps, setSteps] = useState<RouteStep[]>(DEFAULT_STEPS);
-  const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
-  const [msg, setMsg] = useState<string | null>(null);
-
-  const loadRoutes = () => {
-    api.getRoutes().then((d) => setSavedRoutes(d.routes)).catch(() => {});
-  };
-
-  useEffect(() => {
-    loadRoutes();
-  }, []);
-
-  const totalDuration = steps.reduce((acc, s) => acc + Number(s.duration || 0), 0);
-
-  const updateStep = (idx: number, patch: Partial<RouteStep>) => {
-    setSteps((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
-  };
-
-  const moveStep = (idx: number, delta: number) => {
-    const target = idx + delta;
-    if (target < 0 || target >= steps.length) return;
-    const copy = [...steps];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(target, 0, item);
-    setSteps(copy);
-  };
-
-  const handleSave = async () => {
-    try {
-      await api.saveRoute(name, steps);
-      setMsg(`Saved route "${name}"`);
-      loadRoutes();
-    } catch (e: any) {
-      setMsg(e.message);
-    }
-  };
-
-  const handleExecute = async () => {
-    try {
-      await api.executeRoute(name, steps);
-      setMsg(`Executing "${name}"...`);
-    } catch (e: any) {
-      setMsg(e.message);
-    }
-  };
-
-  const copyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify({ name, steps }, null, 2));
-    setMsg("Copied mission JSON to clipboard");
-  };
-
+const directions: RouteStep["direction"][] = [
+  "forward",
+  "backward",
+  "left",
+  "right",
+  "rotate_left",
+  "rotate_right",
+  "stop",
+];
+export function RouteBuilder({
+  state,
+  ready,
+  notify,
+}: {
+  state: BotStateSnapshot;
+  ready: boolean;
+  notify: Notify;
+}) {
+  const [tab, setTab] = useState<"route" | "vision">("route"),
+    [name, setName] = useState("Field row practice"),
+    [steps, setSteps] = useState(initial);
+  const routes = useData(api.getRoutes),
+    logs = useData(api.getLogs, 2000);
+  const route = state.route,
+    total = steps.reduce((n, s) => n + s.duration, 0);
+  const update = (i: number, patch: Partial<RouteStep>) =>
+    setSteps((old) => old.map((s, k) => (i === k ? { ...s, ...patch } : s)));
+  const reorder = (i: number, delta: number) =>
+    setSteps((old) => {
+      const copy = [...old];
+      const target = i + delta;
+      if (target < 0 || target >= copy.length) return old;
+      [copy[i], copy[target]] = [copy[target], copy[i]];
+      return copy;
+    });
+  const canStart =
+    ready &&
+    !state.safety.estop_latched &&
+    steps.length > 0 &&
+    total <= 300 &&
+    !state.spray.active &&
+    name.trim().length > 0;
   return (
-    <div className="space-y-3">
-      <div className="rounded-2xl border border-[#ff6a1f]/50 bg-[#ff6a1f]/10 p-3 text-xs text-[#f3ebdd] flex items-start gap-2.5">
-        <i className="fa-solid fa-triangle-exclamation mt-0.5 text-[#ff6a1f]" />
-        <span>
-          <strong>Timed Navigation Notice:</strong> Without wheel encoders or an IMU, timed movements cannot guarantee exact distances or 90° turns. Wheel slip, battery voltage, and soil conditions affect actual travel. Always supervise operation.
-        </span>
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-3">
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-4 lg:col-span-2 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="rounded-xl border border-[#0d5753] bg-[#012321] px-3 py-1.5 text-sm font-bold text-[#f3ebdd] outline-none focus:border-[#ff6a1f]"
-              placeholder="Mission name"
-            />
-            <div className="flex flex-wrap gap-2">
-              <button
-                onClick={() => setSteps((s) => [...s, { direction: "forward", speed: 30, duration: 2 }])}
-                className="flex items-center gap-1.5 rounded-xl border border-[#0d5753] bg-[#012321] px-3 py-1.5 text-xs font-bold text-[#f3ebdd] hover:border-[#ff6a1f]"
-              >
-                <i className="fa-solid fa-plus text-[#ff6a1f]" /> Add Movement
-              </button>
-              <button
-                onClick={handleSave}
-                className="flex items-center gap-1.5 rounded-xl bg-[#f3ebdd] px-3 py-1.5 text-xs font-bold text-[#013230] hover:bg-white"
-              >
-                <i className="fa-solid fa-floppy-disk" /> Save
-              </button>
-              <button
-                onClick={copyJson}
-                className="flex items-center gap-1.5 rounded-xl border border-[#0d5753] bg-[#012321] px-3 py-1.5 text-xs font-semibold text-[#d4cab8]"
-              >
-                <i className="fa-solid fa-copy" /> Copy JSON
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2 max-h-[290px] overflow-y-auto pr-1">
-            {steps.map((step, idx) => {
-              const isCurrent = state.route.running && state.route.current_step_index === idx;
-              return (
-                <div
-                  key={idx}
-                  className={`grid grid-cols-12 items-center gap-2 rounded-xl border p-2 ${
-                    isCurrent
-                      ? "border-[#ff6a1f] bg-[#ff6a1f]/15"
-                      : "border-[#0d5753] bg-[#012321]"
-                  }`}
+    <>
+      <SectionTitle
+        title="Autonomous Missions"
+        description="Build and execute supervised timed movements or experimental camera row tracking."
+        actions={
+          <>
+            <button
+              className={
+                "button " + (tab === "route" ? "primary" : "secondary")
+              }
+              onClick={() => setTab("route")}
+            >
+              <BookOpen size={15} /> Timed routes
+            </button>
+            <button
+              className={
+                "button " + (tab === "vision" ? "primary" : "secondary")
+              }
+              onClick={() => setTab("vision")}
+            >
+              <Eye size={15} /> Vision tracking
+            </button>
+          </>
+        }
+      />
+      <Notice>
+        Navigation is supervised. Timed routes have no measured distance or
+        positioning. The camera-only prototype has no obstacle-avoidance
+        sensors; keep the test area clear.
+      </Notice>
+      {tab === "route" ? (
+        <div className="grid main-grid">
+          <div className="stack">
+            <Card
+              title="Mission builder"
+              subtitle="Set each direction, PWM percentage and duration"
+              action={
+                <Action
+                  variant="secondary"
+                  onClick={async () => {
+                    await api.saveRoute(name, steps);
+                    await routes.refresh();
+                  }}
+                  notify={notify}
+                  success="Route saved"
+                  disabled={route.running || !name.trim()}
                 >
-                  <span className="col-span-2 text-xs font-bold text-[#ff6a1f]">
-                    Step {idx + 1}
-                  </span>
+                  <Save size={15} /> Save route
+                </Action>
+              }
+            >
+              <label className="field">
+                Mission name
+                <input
+                  value={name}
+                  maxLength={64}
+                  onChange={(e) => setName(e.target.value)}
+                  disabled={route.running}
+                />
+              </label>
+              <div
+                className="route-row"
+                style={{ color: "var(--muted)", fontSize: 11 }}
+              >
+                <span>#</span>
+                <span>Direction</span>
+                <span>Speed %</span>
+                <span>Seconds</span>
+                <span>Actions</span>
+              </div>
+              {steps.map((step, i) => (
+                <div
+                  key={i}
+                  className={
+                    "route-row " +
+                    (route.running && route.current_step_index === i
+                      ? "active"
+                      : "")
+                  }
+                >
+                  <strong>{i + 1}</strong>
                   <select
+                    className="input"
+                    disabled={route.running}
                     value={step.direction}
-                    onChange={(e) => updateStep(idx, { direction: e.target.value as any })}
-                    className="col-span-4 rounded-lg border border-[#0d5753] bg-[#02413e] px-2 py-1.5 text-xs text-[#f3ebdd]"
+                    onChange={(e) =>
+                      update(i, {
+                        direction: e.target.value as RouteStep["direction"],
+                      })
+                    }
                   >
-                    <option value="forward">Forward</option>
-                    <option value="backward">Backward</option>
-                    <option value="left">Gradual Left</option>
-                    <option value="right">Gradual Right</option>
-                    <option value="rotate_left">Rotate Left</option>
-                    <option value="rotate_right">Rotate Right</option>
-                    <option value="stop">Stop / Pause</option>
+                    {directions.map((d) => (
+                      <option key={d} value={d}>
+                        {human(d)}
+                      </option>
+                    ))}
                   </select>
-                  <div className="col-span-2 flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={0}
-                      max={state.safety.max_motor_speed}
-                      value={step.speed}
-                      onChange={(e) => updateStep(idx, { speed: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-[#0d5753] bg-[#02413e] px-2 py-1.5 text-xs text-[#f3ebdd]"
-                    />
-                    <span className="text-[11px] text-[#d4cab8]">%</span>
-                  </div>
-                  <div className="col-span-2 flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={0.5}
-                      max={30}
-                      step={0.5}
-                      value={step.duration}
-                      onChange={(e) => updateStep(idx, { duration: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-[#0d5753] bg-[#02413e] px-2 py-1.5 text-xs text-[#f3ebdd]"
-                    />
-                    <span className="text-[11px] text-[#d4cab8]">s</span>
-                  </div>
-                  <div className="col-span-2 flex justify-end gap-1.5">
-                    <button onClick={() => moveStep(idx, -1)} className="p-1 text-[#d4cab8] hover:text-[#f3ebdd]">
-                      <i className="fa-solid fa-arrow-up text-xs" />
-                    </button>
-                    <button onClick={() => moveStep(idx, 1)} className="p-1 text-[#d4cab8] hover:text-[#f3ebdd]">
-                      <i className="fa-solid fa-arrow-down text-xs" />
+                  <input
+                    className="input"
+                    aria-label={"Step " + (i + 1) + " speed"}
+                    type="number"
+                    min={0}
+                    max={state.safety.max_motor_speed}
+                    disabled={route.running}
+                    value={step.speed}
+                    onChange={(e) => update(i, { speed: +e.target.value })}
+                  />
+                  <input
+                    className="input"
+                    aria-label={"Step " + (i + 1) + " duration"}
+                    type="number"
+                    min={0.5}
+                    max={30}
+                    step={0.5}
+                    disabled={route.running}
+                    value={step.duration}
+                    onChange={(e) => update(i, { duration: +e.target.value })}
+                  />
+                  <div className="inline-actions">
+                    <button
+                      className="icon-button"
+                      title="Move up"
+                      disabled={route.running || i === 0}
+                      onClick={() => reorder(i, -1)}
+                    >
+                      <ArrowUp size={14} />
                     </button>
                     <button
-                      onClick={() => setSteps((s) => s.filter((_, i) => i !== idx))}
-                      className="p-1 text-red-400 hover:text-red-300"
+                      className="icon-button"
+                      title="Move down"
+                      disabled={route.running || i === steps.length - 1}
+                      onClick={() => reorder(i, 1)}
                     >
-                      <i className="fa-solid fa-trash text-xs" />
+                      <ArrowDown size={14} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      title="Remove step"
+                      disabled={route.running}
+                      onClick={() =>
+                        setSteps((s) => s.filter((_, k) => k !== i))
+                      }
+                    >
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#0d5753]">
-            <div className="text-xs text-[#d4cab8]">
-              Total mission duration: <strong className="text-[#f3ebdd]">{totalDuration.toFixed(1)}s</strong>
-              {state.route.running && (
-                <span className="ml-3 font-bold text-[#ff6a1f]">
-                  Step {state.route.current_step_index + 1}/{state.route.total_steps} ({state.route.step_remaining_sec}s left)
-                </span>
-              )}
-            </div>
-            <div className="flex gap-2">
-              {!state.route.running ? (
-                <button
-                  disabled={state.safety.estop_latched || steps.length === 0}
-                  onClick={handleExecute}
-                  className="flex items-center gap-1.5 rounded-xl bg-[#ff6a1f] px-4 py-2 text-xs font-extrabold text-[#012321] hover:bg-[#ff7f3f] disabled:opacity-40"
-                >
-                  <i className="fa-solid fa-play" /> Execute Route
-                </button>
-              ) : (
-                <button
-                  onClick={() => api.stopRoute()}
-                  className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500"
-                >
-                  <i className="fa-solid fa-stop" /> Stop Route
-                </button>
-              )}
-            </div>
-          </div>
-          {msg && <div className="text-xs font-medium text-[#ff6a1f]">{msg}</div>}
-        </div>
-
-        <div className="rounded-2xl border border-[#0d5753] bg-[#02413e] p-4">
-          <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#ff6a1f]">
-            <i className="fa-solid fa-bookmark mr-1.5" /> Saved Routes
-          </h3>
-          {savedRoutes.length === 0 ? (
-            <p className="text-xs text-[#d4cab8]">No saved routes yet. Save your sequence above.</p>
-          ) : (
-            <div className="space-y-2">
-              {savedRoutes.map((r) => (
-                <div
-                  key={r.id}
-                  className="flex items-center justify-between rounded-xl border border-[#0d5753] bg-[#012321] p-3"
-                >
-                  <button
-                    onClick={() => {
-                      setName(r.name);
-                      setSteps(r.steps);
-                    }}
-                    className="text-left"
-                  >
-                    <div className="text-xs font-bold text-[#f3ebdd]">{r.name}</div>
-                    <div className="text-[11px] text-[#d4cab8]">
-                      {r.steps.length} steps · {r.total_duration_sec.toFixed(1)}s
-                    </div>
-                  </button>
-                  <button
-                    onClick={() => api.deleteRoute(r.id).then(loadRoutes)}
-                    className="p-1 text-red-400 hover:text-red-300"
-                  >
-                    <i className="fa-solid fa-trash" />
-                  </button>
-                </div>
               ))}
-            </div>
-          )}
+              <button
+                className="button ghost mt"
+                disabled={route.running}
+                onClick={() =>
+                  setSteps((s) => [
+                    ...s,
+                    { direction: "forward", speed: 30, duration: 2 },
+                  ])
+                }
+              >
+                <Plus size={16} /> Add movement
+              </button>
+              <div className="list-row">
+                <div>
+                  <strong>{steps.length} movements</strong>
+                  <small>{total.toFixed(1)} seconds planned</small>
+                </div>
+                <div className="inline-actions">
+                  {route.running ? (
+                    <>
+                      <Action
+                        variant="secondary"
+                        notify={notify}
+                        disabled={!ready}
+                        onClick={
+                          route.paused ? api.resumeRoute : api.pauseRoute
+                        }
+                      >
+                        {route.paused ? (
+                          <Play size={14} />
+                        ) : (
+                          <Pause size={14} />
+                        )}{" "}
+                        {route.paused ? "Resume" : "Pause"}
+                      </Action>
+                      <Action
+                        variant="danger"
+                        notify={notify}
+                        onClick={api.stopRoute}
+                      >
+                        <Square size={14} /> Stop
+                      </Action>
+                    </>
+                  ) : (
+                    <Action
+                      notify={notify}
+                      disabled={!canStart}
+                      onClick={() => api.executeRoute(name, steps)}
+                    >
+                      <Play size={15} /> Start route
+                    </Action>
+                  )}
+                </div>
+              </div>
+            </Card>
+            <Card title="Mission progress">
+              <div className="list-row">
+                <div>
+                  <strong>{route.route_name || "No active route"}</strong>
+                  <small>
+                    {route.running
+                      ? "Step " +
+                        (route.current_step_index + 1) +
+                        " of " +
+                        route.total_steps +
+                        " · " +
+                        route.step_remaining_sec +
+                        "s remaining"
+                      : "Ready to execute"}
+                  </small>
+                </div>
+                <Badge
+                  tone={
+                    route.running ? (route.paused ? "warn" : "good") : "neutral"
+                  }
+                >
+                  {route.running
+                    ? route.paused
+                      ? "Paused"
+                      : "Running"
+                    : "Idle"}
+                </Badge>
+              </div>
+              <div className="progress">
+                <i
+                  style={{
+                    width: route.running
+                      ? Math.max(
+                          0,
+                          (route.current_step_index /
+                            Math.max(1, route.total_steps)) *
+                            100,
+                        ) + "%"
+                      : "0%",
+                  }}
+                />
+              </div>
+            </Card>
+          </div>
+          <div className="stack">
+            <Card title="Saved routes">
+              {routes.error && <Notice danger>{routes.error}</Notice>}
+              {routes.data?.routes.length ? (
+                routes.data.routes.map((r) => (
+                  <div key={r.id} className="list-row">
+                    <button
+                      className="button ghost"
+                      disabled={route.running}
+                      onClick={() => {
+                        setName(r.name);
+                        setSteps(r.steps);
+                      }}
+                    >
+                      {r.name} · {r.total_duration_sec}s
+                    </button>
+                    <Action
+                      variant="ghost"
+                      notify={notify}
+                      onClick={async () => {
+                        await api.deleteRoute(r.id);
+                        await routes.refresh();
+                      }}
+                    >
+                      <Trash2 size={15} />
+                    </Action>
+                  </div>
+                ))
+              ) : (
+                <Empty text="No saved routes" />
+              )}
+            </Card>
+            <Card title="Execution log">
+              {logs.data?.logs
+                .filter((l) => l.source === "route")
+                .slice(0, 8)
+                .map((l) => (
+                  <div key={l.id} className="list-row">
+                    <div>
+                      <strong>{l.message}</strong>
+                      <small>
+                        {new Date(l.timestamp).toLocaleTimeString()}
+                      </small>
+                    </div>
+                  </div>
+                )) || <Empty text="Waiting for events" />}
+            </Card>
+          </div>
         </div>
-      </div>
-    </div>
+      ) : (
+        <div className="grid main-grid">
+          <Card
+            title="Crop-row vision overlay"
+            action={
+              <Badge tone={state.vision_active ? "good" : "neutral"}>
+                {state.vision_active ? "Active" : "Idle"}
+              </Badge>
+            }
+          >
+            <Camera state={state} overlay large />
+          </Card>
+          <Card title="Vision controller">
+            <div className="label-value">
+              Recommended action
+              <strong>{state.vision.recommended_action}</strong>
+            </div>
+            <div className="label-value">
+              Tracking confidence<strong>{pct(state.vision.confidence)}</strong>
+            </div>
+            <div className="label-value">
+              Steering error<strong>{state.vision.steering_error}</strong>
+            </div>
+            <div className="label-value">
+              Status<strong>{state.vision.reason}</strong>
+            </div>
+            <div className="inline-actions mt">
+              {state.vision_active ? (
+                <Action
+                  variant="danger"
+                  notify={notify}
+                  onClick={api.stopVision}
+                >
+                  <Square size={14} /> Stop vision
+                </Action>
+              ) : (
+                <Action
+                  disabled={
+                    !ready || state.safety.estop_latched || state.spray.active
+                  }
+                  notify={notify}
+                  onClick={api.startVision}
+                >
+                  <Play size={14} /> Start vision tracking
+                </Action>
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+    </>
   );
-};
+}

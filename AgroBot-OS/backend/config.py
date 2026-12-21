@@ -1,5 +1,6 @@
-"""Configuration settings for AgroBot OS V1."""
+"""Environment configuration for AgroBot OS 2.0."""
 from pathlib import Path
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +15,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "AgroBot OS V1"
+    app_name: str = "AgroBot OS 2.0"
     host: str = "0.0.0.0"
     port: int = 8000
 
@@ -22,7 +23,7 @@ class Settings(BaseSettings):
     simulation_mode: bool = True
 
     # Raspberry Pi 5 GPIO UART (/dev/serial0 or /dev/ttyAMA0 on Pi 5)
-    serial_port: str = "/dev/serial0"
+    serial_port: str = "/dev/ttyUSB0"
     serial_baud: int = 115200
 
     # USB Webcam
@@ -36,11 +37,17 @@ class Settings(BaseSettings):
     heartbeat_interval_ms: int = 100
     watchdog_timeout_ms: int = 500
     manual_cmd_timeout_ms: int = 450
-    max_motor_speed: int = 75
-    default_motor_speed: int = 30
-    pump_max_duration_sec: float = 4.0
+    max_motor_speed: int = Field(75, ge=10, le=100)
+    default_motor_speed: int = Field(30, ge=10, le=100)
+    pump_max_duration_sec: float = Field(4.0, ge=0.5, le=5.0)
     max_route_step_sec: float = 30.0
     max_mission_duration_sec: float = 300.0
+    operator_timeout_sec: float = 1.5
+    confidence_threshold: float = Field(0.65, ge=0.3, le=0.99)
+    vision_min_confidence: float = Field(0.35, ge=0.1, le=0.95)
+    vision_base_speed: int = Field(24, ge=10, le=60)
+    max_upload_bytes: int = 10 * 1024 * 1024
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     # Paths
     models_dir: Path = BASE_DIR / "models"
@@ -52,7 +59,11 @@ class Settings(BaseSettings):
 
     # Optional local operator PIN authentication
     auth_enabled: bool = False
-    operator_pin: str = "1234"
+    operator_pin: str = ""
+
+    @property
+    def requires_auth(self) -> bool:
+        return self.auth_enabled or not self.simulation_mode
 
 
 settings = Settings()

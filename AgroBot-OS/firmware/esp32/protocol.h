@@ -24,6 +24,7 @@ constexpr size_t CMD_BUF_SIZE = 96;
 struct ProtocolParser {
   char buffer[CMD_BUF_SIZE];
   size_t length = 0;
+  bool discarding = false;
 };
 
 inline bool parseStrictInt(const char* str, int& outVal) {
@@ -105,6 +106,11 @@ inline void handleCommandLine(
   }
 
   if (strncmp(line, "MOVE:", 5) == 0) {
+    if (rc.pumpOn) {
+      motorsStopImmediate(mc);
+      uart.println("ERR:PUMP_ACTIVE");
+      return;
+    }
     if (safety.estopLatched) {
       motorsStopImmediate(mc);
       uart.println("ERR:ESTOP_LATCHED");
@@ -151,7 +157,8 @@ inline void handleCommandLine(
       uart.println("ERR:BAD_PUMP_ARG");
       return;
     }
-    if (val == 1 && (safety.estopLatched || safety.commTimedOut)) {
+    if (val == 1 && (safety.estopLatched || safety.commTimedOut ||
+                    mc.left.targetSpeed != 0 || mc.right.targetSpeed != 0)) {
       relaySetPump(rc, false, nowMs);
       uart.println("ERR:PUMP_BLOCKED_BY_SAFETY");
       return;
@@ -188,15 +195,19 @@ inline void protocolPoll(
   while (uart.available() > 0) {
     char c = static_cast<char>(uart.read());
     if (c == '\n') {
-      parser.buffer[parser.length] = '\0';
-      handleCommandLine(parser.buffer, uart, mc, rc, safety, nowMs);
+      if (!parser.discarding) {
+        parser.buffer[parser.length] = '\0';
+        handleCommandLine(parser.buffer, uart, mc, rc, safety, nowMs);
+      }
       parser.length = 0;
-    } else if (c != '\r') {
+      parser.discarding = false;
+    } else if (c != '\r' && !parser.discarding) {
       if (parser.length < CMD_BUF_SIZE - 1) {
         parser.buffer[parser.length++] = c;
       } else {
         // Buffer overflow guard: discard oversized line
         parser.length = 0;
+        parser.discarding = true;
         uart.println("ERR:CMD_TOO_LONG");
       }
     }

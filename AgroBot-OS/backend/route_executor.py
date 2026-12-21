@@ -17,6 +17,7 @@ class RouteExecutor:
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
         self.running: bool = False
@@ -62,6 +63,7 @@ class RouteExecutor:
         self.stop_route()
 
         self._stop_event.clear()
+        self._pause_event.clear()
         with self._lock:
             self.running = True
             self.route_name = name
@@ -75,6 +77,7 @@ class RouteExecutor:
 
     def stop_route(self, status_label: str = "stopped") -> None:
         self._stop_event.set()
+        self._pause_event.clear()
         if self._thread and self._thread.is_alive() and threading.current_thread() != self._thread:
             self._thread.join(timeout=1.5)
         self._motor.stop()
@@ -92,11 +95,27 @@ class RouteExecutor:
         with self._lock:
             return {
                 "running": self.running,
+                "paused": self.running and self._pause_event.is_set(),
                 "route_name": self.route_name,
                 "current_step_index": self.current_step_index,
                 "total_steps": self.total_steps,
                 "step_remaining_sec": round(self.step_remaining_sec, 1),
             }
+
+    def pause_route(self) -> None:
+        with self._lock:
+            if not self.running:
+                raise RuntimeError("No active route")
+            self._pause_event.set()
+        self._motor.stop()
+        self._db.add_event("INFO", "route", "Route paused")
+
+    def resume_route(self) -> None:
+        with self._lock:
+            if not self.running or not self._safety.is_movement_allowed():
+                raise RuntimeError("No safe route to resume")
+            self._pause_event.clear()
+        self._db.add_event("INFO", "route", "Route resumed")
 
     def _run_loop(self, steps: List[Dict[str, Any]]) -> None:
         mission_start = time.monotonic()
@@ -111,8 +130,10 @@ class RouteExecutor:
                     self.current_step_index = idx
                     self.step_remaining_sec = step["duration"]
 
-                step_end = time.monotonic() + step["duration"]
-                while time.monotonic() < step_end:
+                remaining = step["duration"]
+                previous = time.monotonic()
+                self._db.add_event("INFO", "route", f"Step {idx + 1}: {step['direction']} ({remaining:.1f}s)")
+                while remaining > 0:
                     if self._stop_event.is_set() or not self._safety.is_movement_allowed():
                         final_status = "estopped" if self._safety.estop_latched else "stopped"
                         break
@@ -121,13 +142,21 @@ class RouteExecutor:
                         self._db.add_event("WARNING", "route", "Route mission timeout reached")
                         break
 
-                    self._motor.move_direction(step["direction"], step["speed"], is_manual=False)
+                    now = time.monotonic()
                     with self._lock:
-                        self.step_remaining_sec = max(0.0, step_end - time.monotonic())
+                        paused = self._pause_event.is_set()
+                        if not paused:
+                            self._motor.move_direction(step["direction"], step["speed"], is_manual=False)
+                            remaining = max(0.0, remaining - (now - previous))
+                        self.step_remaining_sec = remaining
+                    previous = now
                     time.sleep(0.1)
 
                 if final_status != "completed":
                     break
+        except Exception as exc:
+            final_status = "failed"
+            self._db.add_event("ERROR", "route", str(exc))
         finally:
             self._motor.stop()
             elapsed = round(time.monotonic() - mission_start, 2)
