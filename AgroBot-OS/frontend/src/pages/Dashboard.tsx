@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -84,10 +84,19 @@ function DualCamCard({
   busy: boolean;
 }) {
   const [failed, setFailed] = useState(false);
+  const [streamRev, setStreamRev] = useState(0);
+  useEffect(() => {
+    if (cam?.healthy) {
+      setFailed(false);
+      setStreamRev((r) => r + 1);
+    }
+  }, [cam?.healthy]);
   const healthy = Boolean(cam?.healthy) && !failed;
   const badge = sideLabel(det);
   const streamPath =
-    side === "left" ? "/api/cameras/left/stream" : "/api/cameras/right/stream";
+    (side === "left"
+      ? "/api/cameras/left/stream"
+      : "/api/cameras/right/stream") + (streamRev ? `?r=${streamRev}` : "");
 
   return (
     <div className="stack" style={{ gap: 8 }}>
@@ -124,7 +133,9 @@ function DualCamCard({
           <Badge tone={healthy ? "good" : "danger"}>
             {side.toUpperCase()} CAM
           </Badge>
-          {simulation && <span>SIMULATED STREAM</span>}
+          <span>
+            {cam ? (cam.simulation ? "SIMULATED STREAM" : "LIVE WEBCAM") : simulation ? "SIMULATED STREAM" : "LIVE WEBCAM"}
+          </span>
         </div>
         {det && (
           <div
@@ -502,20 +513,20 @@ export function Dashboard({
         >
           <div className="grid two" style={{ gap: 10 }}>
             <div className="label-value">
-              Left Pump
-              <Badge tone={dualSpray?.left.active ? "warn" : "neutral"}>
-                {dualSpray?.left.active
-                  ? `ON (${dualSpray.left.remaining_sec}s)`
+              Left Pump ({state.simulation_mode ? "Sim" : "Arduino ACK"})
+              <Badge tone={arduino.left_pump_on ? "warn" : "neutral"}>
+                {arduino.left_pump_on
+                  ? `ON (${dualSpray?.left.remaining_sec ?? 0}s)`
                   : dualSpray?.left.cooldown_remaining_sec
                     ? `Cooldown ${dualSpray.left.cooldown_remaining_sec}s`
                     : "OFF"}
               </Badge>
             </div>
             <div className="label-value">
-              Right Pump
-              <Badge tone={dualSpray?.right.active ? "warn" : "neutral"}>
-                {dualSpray?.right.active
-                  ? `ON (${dualSpray.right.remaining_sec}s)`
+              Right Pump ({state.simulation_mode ? "Sim" : "Arduino ACK"})
+              <Badge tone={arduino.right_pump_on ? "warn" : "neutral"}>
+                {arduino.right_pump_on
+                  ? `ON (${dualSpray?.right.remaining_sec ?? 0}s)`
                   : dualSpray?.right.cooldown_remaining_sec
                     ? `Cooldown ${dualSpray.right.cooldown_remaining_sec}s`
                     : "OFF"}
@@ -538,26 +549,38 @@ export function Dashboard({
 
           <div className="inline-actions mt">
             <Action
-              disabled={!sprayReady || Boolean(dualSpray?.left.active)}
+              disabled={
+                !sprayReady ||
+                Boolean(dualSpray?.auto_mode_enabled) ||
+                Boolean(dualSpray?.left.active)
+              }
               notify={notify}
               onClick={() => api.sprayLeft(sprayDur)}
-              success="Left pump activated"
+              success="Left pump command acknowledged"
             >
               <Droplets size={14} /> Left Pump ON
             </Action>
             <Action
-              disabled={!sprayReady || Boolean(dualSpray?.right.active)}
+              disabled={
+                !sprayReady ||
+                Boolean(dualSpray?.auto_mode_enabled) ||
+                Boolean(dualSpray?.right.active)
+              }
               notify={notify}
               onClick={() => api.sprayRight(sprayDur)}
-              success="Right pump activated"
+              success="Right pump command acknowledged"
             >
               <Droplets size={14} /> Right Pump ON
             </Action>
             <Action
-              disabled={!sprayReady || Boolean(dualSpray?.any_active)}
+              disabled={
+                !sprayReady ||
+                Boolean(dualSpray?.auto_mode_enabled) ||
+                Boolean(dualSpray?.any_active)
+              }
               notify={notify}
               onClick={() => api.sprayBoth(sprayDur)}
-              success="Both pumps activated"
+              success="Both pumps command acknowledged"
             >
               <Droplets size={14} /> Both Pumps ON
             </Action>
@@ -618,7 +641,8 @@ export function Dashboard({
               </Action>
             )}
             <small style={{ display: "block", marginTop: 8 }}>
-              Last spray event: {dualSpray?.last_event_summary || "None yet"}
+              Last spray event: {dualSpray?.last_event_summary || "None yet"} ·
+              Arduino ACK: {arduino.last_command_ack || "Waiting"}
             </small>
           </div>
         </Card>
@@ -791,14 +815,38 @@ export function Dashboard({
           </div>
           <div className="label-value">
             Left Pump (A0/A1/A4)
-            <Badge tone={dualSpray?.left.active ? "warn" : "neutral"}>
-              {dualSpray?.left.active ? "ON" : "OFF"}
+            <Badge
+              tone={
+                !arduino.connected
+                  ? "danger"
+                  : arduino.left_pump_on
+                    ? "warn"
+                    : "neutral"
+              }
+            >
+              {!arduino.connected
+                ? "Unknown"
+                : arduino.left_pump_on
+                  ? "ON"
+                  : "OFF"}
             </Badge>
           </div>
           <div className="label-value">
             Right Pump (A2/A3/A5)
-            <Badge tone={dualSpray?.right.active ? "warn" : "neutral"}>
-              {dualSpray?.right.active ? "ON" : "OFF"}
+            <Badge
+              tone={
+                !arduino.connected
+                  ? "danger"
+                  : arduino.right_pump_on
+                    ? "warn"
+                    : "neutral"
+              }
+            >
+              {!arduino.connected
+                ? "Unknown"
+                : arduino.right_pump_on
+                  ? "ON"
+                  : "OFF"}
             </Badge>
           </div>
           <div className="label-value">
@@ -817,11 +865,11 @@ export function Dashboard({
 
         <div className="grid three mt" style={{ gap: 10 }}>
           <div className="label-value">
-            Serial Status
+            Serial ACK Status
             <strong>
               {arduino.comm_timed_out
                 ? "Watchdog Timeout"
-                : arduino.last_ack || "Ready"}
+                : arduino.last_command_ack || arduino.last_ack || "Ready"}
             </strong>
           </div>
           <div className="label-value">

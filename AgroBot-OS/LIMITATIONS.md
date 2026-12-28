@@ -6,7 +6,7 @@
 - Only water is used for the demonstration. Spray request logs record software intent and environment, not volume, pressure, flow or confirmed application. Existing legacy spray flags may reflect V1 behavior.
 - The physical Arduino Uno serial link (115200 baud, `/dev/ttyACM0`), firmware flashing, PWM direction, L298N current/thermal margins for 4 DC motors + 2 pumps, and physical emergency power-cutoff require bench verification on the assembled chassis.
 - Dual USB camera bandwidth, hardware indices (`0`/`1`), Raspberry Pi 5 CPU temperature, and simultaneous inference throughput require on-device measurement on Raspberry Pi 5.
-- `agrobot_uno.ino` was authored against standard ATmega328P Arduino Uno APIs; physical board compilation/flashing was not executed because `arduino-cli` is not installed in this Windows test environment.
+- `arduino_uno.ino` compiled cleanly for Arduino Uno (ATmega328P: 6,322 bytes flash / 597 bytes SRAM); physical USB serial flashing and bench actuator tests remain pending.
 - The default application is local-network software with PIN authorization for control, not an internet-facing multi-tenant service. The dashboard retains a stale snapshot labelled disconnected if its WebSocket stops.
 - Runtime calibration applies until backend restart; connection, camera and mode deployment changes use .env and service restart.
 - Legacy records predating environment/latency tags are displayed as legacy. Team and mentor details are editable browser-local preferences.

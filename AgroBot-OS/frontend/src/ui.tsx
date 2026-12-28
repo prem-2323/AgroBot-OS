@@ -173,7 +173,16 @@ export function Camera({
     return () => clearInterval(id);
   }, [overlay, state.camera.healthy]);
 
-  if (state.simulation_mode && state.camera.healthy && !useFallback) {
+  const usingRealLeftCam = state.cameras?.left
+    ? !state.cameras.left.simulation
+    : false;
+
+  if (
+    state.simulation_mode &&
+    !usingRealLeftCam &&
+    state.camera.healthy &&
+    !useFallback
+  ) {
     return (
       <FieldSimulationView
         state={state}
@@ -217,7 +226,11 @@ export function Camera({
           <Badge tone={state.camera.healthy ? "good" : "danger"}>
             {state.camera.healthy ? "CAM 01" : "OFFLINE"}
           </Badge>
-          {state.simulation_mode && <span>SIMULATED STREAM (FALLBACK)</span>}
+          {usingRealLeftCam ? (
+            <span>LIVE LAPTOP WEBCAM</span>
+          ) : (
+            state.simulation_mode && <span>SIMULATED STREAM (FALLBACK)</span>
+          )}
         </div>
         <div className="camera-footer">
           <span>{state.camera.resolution}</span>

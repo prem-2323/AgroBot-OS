@@ -136,6 +136,7 @@ class DiseaseDetector:
         camera_side: str = "left",
         source: str = "camera",
         log_to_db: bool = True,
+        update_last_result: bool = True,
     ) -> Dict[str, Any]:
         tensor = self._preprocess_bgr(frame)
         result = self._run_tensor(tensor)
@@ -168,7 +169,8 @@ class DiseaseDetector:
         result["simulation"] = settings.simulation_mode
         result["source"] = source
         result["camera_side"] = camera_side
-        self.last_result = result
+        if update_last_result:
+            self.last_result = result
         return result
 
     def inspect_image_bytes(

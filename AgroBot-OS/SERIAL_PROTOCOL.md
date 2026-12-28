@@ -2,7 +2,7 @@
 
 - **Transport:** USB Serial (`115200` baud, `8N1`, newline `\n` terminated ASCII commands)
 - **Default Raspberry Pi 5 Device:** `/dev/ttyACM0` (overridable via `AGROBOT_SERIAL_PORT`)
-- **Firmware:** `firmware/arduino_uno/agrobot_uno.ino`
+- **Firmware:** `firmware/arduino_uno/arduino_uno.ino`
 
 ## Startup & Watchdog Handshake
 

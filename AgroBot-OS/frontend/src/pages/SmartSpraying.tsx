@@ -100,6 +100,7 @@ export function SmartSpraying({
             <Action
               disabled={
                 blocked ||
+                Boolean(dualSpray?.auto_mode_enabled) ||
                 state.spray.active ||
                 patrol.running ||
                 state.route.running ||
@@ -135,31 +136,47 @@ export function SmartSpraying({
                 {dualSpray?.decision || "NONE"}
               </Badge>
             </div>
+            <div className="label-value">
+              Arduino ACK
+              <strong>{state.esp32.last_command_ack || "Waiting"}</strong>
+            </div>
             <div className="inline-actions mt">
               <Action
                 variant="secondary"
-                disabled={blocked || Boolean(dualSpray?.left.active)}
+                disabled={
+                  blocked ||
+                  Boolean(dualSpray?.auto_mode_enabled) ||
+                  Boolean(dualSpray?.left.active)
+                }
                 notify={notify}
                 onClick={() => api.sprayLeft(duration)}
-                success="Left pump activated"
+                success="Left pump command acknowledged"
               >
                 <Droplets size={14} /> Left Pump
               </Action>
               <Action
                 variant="secondary"
-                disabled={blocked || Boolean(dualSpray?.right.active)}
+                disabled={
+                  blocked ||
+                  Boolean(dualSpray?.auto_mode_enabled) ||
+                  Boolean(dualSpray?.right.active)
+                }
                 notify={notify}
                 onClick={() => api.sprayRight(duration)}
-                success="Right pump activated"
+                success="Right pump command acknowledged"
               >
                 <Droplets size={14} /> Right Pump
               </Action>
               <Action
                 variant="secondary"
-                disabled={blocked || Boolean(dualSpray?.any_active)}
+                disabled={
+                  blocked ||
+                  Boolean(dualSpray?.auto_mode_enabled) ||
+                  Boolean(dualSpray?.any_active)
+                }
                 notify={notify}
                 onClick={() => api.sprayBoth(duration)}
-                success="Both pumps activated"
+                success="Both pumps command acknowledged"
               >
                 <Droplets size={14} /> Both Pumps
               </Action>
@@ -293,7 +310,12 @@ export function SmartSpraying({
               </Action>
             ) : (
               <Action
-                disabled={blocked || (auto && !confirmed) || state.spray.active}
+                disabled={
+                  blocked ||
+                  (auto && !confirmed) ||
+                  state.spray.active ||
+                  Boolean(dualSpray?.auto_mode_enabled)
+                }
                 notify={notify}
                 onClick={() =>
                   api.startAiPatrol({

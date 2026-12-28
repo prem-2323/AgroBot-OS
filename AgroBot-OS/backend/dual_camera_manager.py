@@ -1,5 +1,6 @@
 """Dual independent USB camera capture pipelines (LEFT & RIGHT) with simulation support."""
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -89,6 +90,14 @@ class CameraChannel:
         with self._lock:
             return self._latest_jpeg
 
+    def _uses_hardware(self) -> bool:
+        if not settings.simulation_mode:
+            return True
+        if not settings.use_hardware_camera:
+            return False
+        sides = settings.hardware_camera_sides.lower().strip()
+        return sides == "both" or self.side in sides.split(",")
+
     def get_status(self) -> dict:
         with self._lock:
             age_ms = (time.monotonic() - self._last_frame_at) * 1000.0 if self._last_frame_at > 0 else None
@@ -98,12 +107,13 @@ class CameraChannel:
                 else "Unavailable"
             )
             healthy = self._healthy and age_ms is not None and age_ms <= settings.camera_stale_ms
+            hw = self._uses_hardware()
             return {
                 "side": self.side,
                 "device_index": self.device_index,
                 "healthy": healthy,
-                "simulation": settings.simulation_mode,
-                "sim_scene": self._sim_scene if settings.simulation_mode else None,
+                "simulation": not hw,
+                "sim_scene": self._sim_scene if not hw else None,
                 "fps": round(self._fps, 1),
                 "frame_age_ms": round(age_ms, 1) if age_ms is not None else None,
                 "frame_seq": self._frame_seq,
@@ -132,7 +142,7 @@ class CameraChannel:
             frame: Optional[np.ndarray] = None
             err: Optional[str] = None
 
-            if settings.simulation_mode:
+            if not self._uses_hardware():
                 if self._sim_scene == "offline":
                     frame = None
                     err = f"{self.side.upper()} camera disconnected (simulated)"
@@ -172,7 +182,17 @@ class CameraChannel:
 
     def _read_hardware_frame(self) -> Tuple[Optional[np.ndarray], Optional[str]]:
         if self._cap is None or not self._cap.isOpened():
-            self._cap = cv2.VideoCapture(self.device_index)
+            self._cap = (
+                cv2.VideoCapture(self.device_index, cv2.CAP_DSHOW)
+                if os.name == "nt"
+                else cv2.VideoCapture(self.device_index)
+            )
+            try:
+                self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                if os.name != "nt":
+                    self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            except Exception:
+                pass
             self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, settings.camera_width)
             self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, settings.camera_height)
             if not self._cap.isOpened():

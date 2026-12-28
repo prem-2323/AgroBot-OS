@@ -43,9 +43,9 @@ export function HardwareMonitoring({
       />
       {state.simulation_mode && (
         <Notice>
-          CPU, RAM, storage and uptime are measured on the laptop host. ESP32
-          and camera are simulated; controller latency and unsupported sensors
-          are unavailable.
+          CPU, RAM, storage and uptime are measured on the host. Arduino Uno and
+          dual USB cameras are simulated; physical controller latency and
+          unsupported sensors remain unavailable.
         </Notice>
       )}
       <div className="grid four">

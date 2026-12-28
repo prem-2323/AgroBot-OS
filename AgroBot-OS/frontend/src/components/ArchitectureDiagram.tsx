@@ -108,10 +108,10 @@ const NODES: ArchNode[] = [
     title: "Arduino Uno Controller",
     layer: "Real-Time Safety MCU",
     status: "pending",
-    statusLabel: "Firmware Ready · Bench Pending",
+    statusLabel: "Compiled · Bench Pending",
     summary:
       "Owns 2x L298N drivers (D5-D10 wheels, A0-A5 pumps), Left/Right LEDs (D11-D12), independent watchdog, and latched emergency stop.",
-    interfaceInfo: "firmware/arduino_uno/agrobot_uno.ino",
+    interfaceInfo: "firmware/arduino_uno/arduino_uno.ino",
     icon: Cpu,
   },
   {

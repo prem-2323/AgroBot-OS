@@ -220,13 +220,25 @@ def test_spray_decision_engine_all_cases_and_safety(tmp_db, monkeypatch):
         engine.set_auto_mode(True, confirmed=True)
         assert engine.get_status()["auto_mode_enabled"] is True
 
-        # E-stop disables auto mode and cuts off pumps
+        # Manual spray while auto mode disabled, then E-stop cutoff
+        engine.set_auto_mode(False, confirmed=True)
         engine.manual_spray("both", 2.0)
+        assert engine.get_status()["left"]["active"] is True and engine.get_status()["right"]["active"] is True
         safety.trigger_estop("Test E-stop")
         engine.step_once()
         st = engine.get_status()
         assert st["auto_mode_enabled"] is False
         assert st["left"]["active"] is False and st["right"]["active"] is False
+
+        # Re-clear E-stop, enable auto mode, verify manual spray is blocked while auto active, then E-stop disables auto
+        safety.reset_estop(safety.estop_generation)
+        engine.set_auto_mode(True, confirmed=True)
+        assert engine.get_status()["auto_mode_enabled"] is True
+        with pytest.raises(RuntimeError):
+            engine.manual_spray("both", 2.0)
+        safety.trigger_estop("Test E-stop 2")
+        engine.step_once()
+        assert engine.get_status()["auto_mode_enabled"] is False
     finally:
         engine.stop()
         arduino.stop()
@@ -288,3 +300,94 @@ def test_dual_camera_api_endpoints_and_simultaneous_motion():
         # Restore healthy scenes
         client.post("/api/cameras/sim-scenario", json={"left": "rows", "right": "rows"}, headers=headers).raise_for_status()
         client.post("/api/control/release", headers=headers)
+
+
+def test_audit_verified_ack_no_stale_match_and_queue_coalescing(tmp_db, monkeypatch):
+    ctrl = ArduinoUnoController(tmp_db)
+    ctrl._handle_simulated_command("HEARTBEAT")
+    ctrl._handle_simulated_command("RESET_ESTOP")
+
+    # Queue coalescing: PUMP_LEFT:0 drops pending PUMP_SIDE:LEFT / PUMP_SIDE:BOTH
+    ctrl.send_command("PUMP_SIDE:BOTH")
+    ctrl.send_command("PUMP_LEFT:0")
+    assert "PUMP_SIDE:BOTH" not in list(ctrl._queue)
+    assert "PUMP_LEFT:0" in list(ctrl._queue)
+
+    # Queue coalescing: PUMP_SIDE:RIGHT drops pending PUMP_LEFT:1
+    ctrl.send_command("PUMP_LEFT:1")
+    ctrl.send_command("PUMP_SIDE:RIGHT")
+    assert "PUMP_LEFT:1" not in list(ctrl._queue)
+    assert "PUMP_SIDE:RIGHT" in list(ctrl._queue)
+
+    # Hardware mode verified ACK must NOT match stale last_command_ack
+    monkeypatch.setattr(settings, "simulation_mode", False)
+    try:
+        ctrl._serial = object()  # non-None dummy to pass connected check; no worker running -> times out
+        with ctrl._lock:
+            ctrl.status.connected = True
+            ctrl.status.comm_timed_out = False
+            ctrl.status.last_command_ack = "ACK:PUMP_LEFT:1"
+        with ctrl._pending:
+            ctrl._blocked = False
+        assert ctrl.send_command_verified("PUMP_LEFT:1", timeout=0.08) is False
+    finally:
+        monkeypatch.setattr(settings, "simulation_mode", True)
+        ctrl._serial = None
+
+
+def test_audit_fresh_frame_gate_camera_drop_shutoff_and_mode_conflicts(tmp_db, monkeypatch):
+    # 1. Fresh-frame gate prevents repeated identical frame from confirming 2 consecutive frames
+    monkeypatch.setattr(settings, "detection_stability_frames", 2)
+    cams = DualCameraManager(tmp_db)
+    detector = DiseaseDetector(tmp_db)
+    dual_det = DualDetectionManager(cams, detector, tmp_db)
+
+    import numpy as np
+    fake_frame = np.full((240, 320, 3), 80, dtype=np.uint8)
+    with cams.left._lock:
+        cams.left._latest_frame = fake_frame
+        cams.left._last_frame_at = time.monotonic()
+        cams.left._frame_seq = 10
+        cams.left._healthy = True
+
+    first = dual_det.inspect_side("left", save_capture=False, require_fresh_frame=True)
+    second = dual_det.inspect_side("left", save_capture=False, require_fresh_frame=True)
+    assert first["last_frame_seq"] == 10
+    assert second["last_frame_seq"] == 10  # skipped duplicate frame
+
+    # 2. Active auto-spray stops affected side when its camera goes offline
+    arduino = ArduinoUnoController(tmp_db)
+    safety = SafetyManager(tmp_db)
+    engine = SprayDecisionEngine(arduino, safety, dual_det, tmp_db)
+    arduino.start()
+    try:
+        arduino.send_reset_estop()
+        time.sleep(0.1)
+        with engine._lock:
+            p_l = engine._pumps["left"]
+            p_l.active = True
+            p_l.triggered_by_auto = True
+            p_l.started_at = time.monotonic()
+            p_l.duration_sec = 4.0
+        with cams.left._lock:
+            cams.left._healthy = False
+            cams.left._latest_frame = None
+        engine.step_once()
+        assert engine.get_status()["left"]["active"] is False
+    finally:
+        engine.stop()
+        arduino.stop()
+
+    # 3. Manual vs Automatic spray mutual exclusion over API
+    settings.simulation_mode = True
+    headers = {"X-AgroBot-Client": "conflict-check"}
+    with TestClient(app) as client:
+        client.post("/api/control/heartbeat", headers=headers).raise_for_status()
+        client.post("/api/estop/reset", headers=headers).raise_for_status()
+        client.post("/api/spray/auto-mode", json={"enabled": True, "confirmed": True}, headers=headers).raise_for_status()
+        assert client.post("/api/spray/left", json={"duration_sec": 1.0}, headers=headers).status_code == 409
+        assert client.post("/api/relay/pump", json={"on": True, "duration_sec": 1.0}, headers=headers).status_code == 409
+        assert client.post("/api/ai-patrol/start", json={"max_cycles": 1}, headers=headers).status_code == 409
+        client.post("/api/spray/auto-mode", json={"enabled": False, "confirmed": True}, headers=headers).raise_for_status()
+        client.post("/api/control/release", headers=headers)
+

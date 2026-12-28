@@ -27,6 +27,7 @@ class SidePumpState:
     last_inspection_id: Optional[int] = None
     last_condition: Optional[str] = None
     trigger_count: int = 0
+    triggered_by_auto: bool = False
 
 
 class SprayDecisionEngine:
@@ -152,6 +153,7 @@ class SprayDecisionEngine:
         inspection_id: Optional[int] = None,
         condition: Optional[str] = None,
         bypass_cooldown: bool = False,
+        is_auto: bool = False,
     ) -> bool:
         now = time.monotonic()
         p = self._pumps[side]
@@ -183,6 +185,7 @@ class SprayDecisionEngine:
         p.last_inspection_id = inspection_id
         p.last_condition = condition
         p.trigger_count += 1
+        p.triggered_by_auto = is_auto
         self.last_event_summary = f"{action_label} ({side.upper()} for {dur:.1f}s)"
         self._db.add_spray_event(
             settings.simulation_mode,
@@ -230,6 +233,8 @@ class SprayDecisionEngine:
         dur = max(0.5, min(5.0, settings.pump_max_duration_sec, dur))
 
         with self._lock:
+            if self.auto_mode_enabled:
+                raise RuntimeError("Disable automatic spraying before manual pump control")
             if s == "both":
                 if not self._safety.is_movement_allowed():
                     raise RuntimeError("Spray blocked: E-STOP is latched")
@@ -246,6 +251,7 @@ class SprayDecisionEngine:
                     p.duration_sec = dur
                     p.last_spray_iso = iso
                     p.trigger_count += 1
+                    p.triggered_by_auto = False
                 self._arduino.send_light_left(True)
                 self._arduino.send_light_right(True)
                 self.last_event_summary = f"manual_spray_both ({dur:.1f}s)"
@@ -286,7 +292,8 @@ class SprayDecisionEngine:
         # 1. Always enforce E-STOP, Arduino disconnect, camera offline, and max duration
         with self._lock:
             estop = not self._safety.is_movement_allowed()
-            arduino_ok = settings.simulation_mode or self._arduino.get_status()["connected"]
+            arduino_st = self._arduino.get_status()
+            arduino_ok = settings.simulation_mode or arduino_st["connected"]
             if estop or not arduino_ok:
                 reason = "E-STOP latched" if estop else "Arduino link lost"
                 self._stop_side_locked("left", reason=reason)
@@ -301,6 +308,10 @@ class SprayDecisionEngine:
                 p = self._pumps[side_key]
                 if p.active and (now - p.started_at) >= p.duration_sec:
                     self._stop_side_locked(side_key, reason="Pulse duration reached")
+                elif p.active and p.triggered_by_auto:
+                    cam_st = self._detections.get_side_status(side_key)
+                    if not cam_st["camera_healthy"]:
+                        self._stop_side_locked(side_key, reason=f"{side_key.upper()} camera became unavailable")
 
             auto_on = self.auto_mode_enabled
             pulse_dur = self.pulse_duration_sec
@@ -308,8 +319,8 @@ class SprayDecisionEngine:
         if not auto_on:
             return self.get_status()
 
-        # 2. Evaluate fresh left/right camera detections
-        det = self._detections.inspect_both(save_capture=False, require_fresh_frame=False)
+        # 2. Evaluate fresh left/right camera detections (never falsely confirm repeated frozen frames)
+        det = self._detections.inspect_both(save_capture=False, require_fresh_frame=True)
         left_st = det["left"]
         right_st = det["right"]
         decision, reason = self.evaluate_decision(left_st, right_st)
@@ -333,6 +344,7 @@ class SprayDecisionEngine:
                         "auto_spray_left",
                         inspection_id=left_st.get("inspection_id"),
                         condition=left_st.get("condition"),
+                        is_auto=True,
                     )
                 except RuntimeError as exc:
                     self.decision_reason = str(exc)
@@ -344,6 +356,7 @@ class SprayDecisionEngine:
                         "auto_spray_right",
                         inspection_id=right_st.get("inspection_id"),
                         condition=right_st.get("condition"),
+                        is_auto=True,
                     )
                 except RuntimeError as exc:
                     self.decision_reason = str(exc)
@@ -369,6 +382,7 @@ class SprayDecisionEngine:
                             p.last_inspection_id = st_obj.get("inspection_id")
                             p.last_condition = st_obj.get("condition")
                             p.trigger_count += 1
+                            p.triggered_by_auto = True
                         self.last_event_summary = f"auto_spray_both ({pulse_dur:.1f}s)"
                         self._db.add_spray_event(
                             settings.simulation_mode,
@@ -381,9 +395,9 @@ class SprayDecisionEngine:
                         self.decision_reason = str(exc)
                 else:
                     if l_ready:
-                        self._activate_side_locked("left", pulse_dur, "auto_spray_left", l_id, left_st.get("condition"))
+                        self._activate_side_locked("left", pulse_dur, "auto_spray_left", l_id, left_st.get("condition"), is_auto=True)
                     if r_ready:
-                        self._activate_side_locked("right", pulse_dur, "auto_spray_right", r_id, right_st.get("condition"))
+                        self._activate_side_locked("right", pulse_dur, "auto_spray_right", r_id, right_st.get("condition"), is_auto=True)
 
         return self.get_status()
 

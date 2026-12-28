@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     camera_index: int = 0
     left_camera_index: int = 0
     right_camera_index: int = 1
+    use_hardware_camera: bool = False
+    hardware_camera_sides: str = "both"  # "both" | "left" | "right"
     camera_width: int = 640
     camera_height: int = 480
     camera_fps: int = 20

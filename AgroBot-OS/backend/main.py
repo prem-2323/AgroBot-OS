@@ -391,6 +391,8 @@ def stop_motor(x_agrobot_client: Optional[str] = Header(None),
 
 @app.post("/api/relay/pump", dependencies=[Depends(require_control)])
 def control_pump(req: RelayRequest):
+    if req.on and spray_engine.get_status()["auto_mode_enabled"]:
+        raise HTTPException(status_code=409, detail="Disable automatic spraying before manual pump control")
     try:
         if req.on:
             return mission_mgr.timed_spray(req.duration_sec)
@@ -575,6 +577,8 @@ def disease_history(limit: int = Query(100, ge=1, le=1000)):
 @app.post("/api/ai-patrol/start", dependencies=[Depends(require_control)])
 def start_ai_patrol(req: AIPatrolStartRequest):
     ensure_actuators_ready()
+    if spray_engine.get_status()["auto_mode_enabled"]:
+        raise HTTPException(409, "Disable automatic dual-camera spraying before starting AI patrol")
     if req.auto_spray_water and not req.auto_spray_confirmed:
         raise HTTPException(400, "Confirm automatic water spraying explicitly")
     try:
@@ -721,6 +725,8 @@ def spray_side_status():
 
 @app.post("/api/spray/auto-mode", dependencies=[Depends(require_control)])
 def set_spray_auto_mode(req: AutoSprayModeRequest):
+    if req.enabled and (mission_mgr.get_spray_status()["active"] or mission_mgr.ai_patrol.get("running")):
+        raise HTTPException(status_code=409, detail="Stop active AI patrol or manual spray before enabling automatic side spraying")
     try:
         spray_engine.configure(req.pulse_duration_sec, req.cooldown_sec)
         return spray_engine.set_auto_mode(req.enabled, confirmed=req.confirmed)

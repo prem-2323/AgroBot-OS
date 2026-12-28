@@ -46,7 +46,7 @@
 
 1. Connect Arduino Uno to a Raspberry Pi 5 USB port; verify `/dev/ttyACM0` (or `/dev/ttyUSB0`) with `ls -l /dev/serial/by-id/`.
 2. Connect Left USB Camera (`AGROBOT_LEFT_CAMERA_INDEX=0`) and Right USB Camera (`AGROBOT_RIGHT_CAMERA_INDEX=1`) to separate USB ports (or powered USB 3.0 hub if bus bandwidth requires).
-3. Flash `firmware/arduino_uno/agrobot_uno.ino` to the Arduino Uno at 115200 baud with motor/pump battery isolated.
+3. Flash `firmware/arduino_uno/arduino_uno.ino` to the Arduino Uno at 115200 baud with motor/pump battery isolated.
 4. Ensure user is in the `dialout` and `video` groups:
    ```bash
    sudo usermod -aG dialout,video $USER

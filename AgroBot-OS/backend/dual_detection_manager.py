@@ -138,6 +138,7 @@ class DualDetectionManager:
             camera_side=s,
             source="camera",
             log_to_db=save_capture,
+            update_last_result=save_capture,
         )
         if not save_capture:
             key = (raw.get("status"), raw.get("condition"))

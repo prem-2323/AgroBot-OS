@@ -262,8 +262,11 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
   }
 
   if (strcmp(cmd, "RESET_ESTOP") == 0) {
+    if (commTimedOut) {
+      Serial.println(F("ERR:NO_HEARTBEAT"));
+      return;
+    }
     estopLatched = false;
-    commTimedOut = false;
     lastHeartbeatMs = nowMs;
     motorsStopImmediate();
     pumpsStopImmediate();

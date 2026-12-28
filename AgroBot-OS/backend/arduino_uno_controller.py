@@ -48,9 +48,7 @@ class ArduinoUnoController:
         self._blocked = not settings.simulation_mode
         self._estop_generation = 0
         self._reset_ack = threading.Event()
-        self._cmd_events: Dict[int, threading.Event] = {}
-        self._cmd_results: Dict[int, bool] = {}
-        self._cmd_seq = 0
+        self._waiters: Dict[str, list[tuple[threading.Event, list[bool]]]] = {}
         self._fault_reported = False
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
@@ -106,37 +104,76 @@ class ArduinoUnoController:
                 pass
             self._serial = None
 
+    def _fail_all_waiters_locked(self) -> None:
+        for entries in self._waiters.values():
+            for ev, res in entries:
+                res[0] = False
+                ev.set()
+        self._waiters.clear()
+
+    def _resolve_waiters_locked(self, cmd: str, ok: bool) -> None:
+        entries = self._waiters.pop(cmd, [])
+        for ev, res in entries:
+            res[0] = ok
+            ev.set()
+
+    def _enqueue_locked(self, cmd: str) -> bool:
+        if cmd == "ESTOP":
+            self._blocked = True
+            self._estop_generation += 1
+            self._queue.clear()
+            self._fail_all_waiters_locked()
+            self._queue.appendleft(cmd)
+        elif cmd == "STOP":
+            self._queue = deque(c for c in self._queue if not c.startswith("MOVE:") and c != "STOP")
+            self._queue.insert(1 if self._queue and self._queue[0] == "ESTOP" else 0, cmd)
+        elif cmd in ("PUMP:0", "PUMP_LEFT:0", "PUMP_RIGHT:0", "PUMP_SIDE:OFF"):
+            if cmd in ("PUMP:0", "PUMP_SIDE:OFF"):
+                self._queue = deque(
+                    c for c in self._queue
+                    if not c.startswith(("PUMP:", "PUMP_LEFT:", "PUMP_RIGHT:", "PUMP_SIDE:"))
+                )
+            elif cmd == "PUMP_LEFT:0":
+                self._queue = deque(
+                    c for c in self._queue
+                    if not c.startswith("PUMP_LEFT:") and c not in ("PUMP_SIDE:LEFT", "PUMP_SIDE:BOTH", "PUMP:1")
+                )
+            elif cmd == "PUMP_RIGHT:0":
+                self._queue = deque(
+                    c for c in self._queue
+                    if not c.startswith("PUMP_RIGHT:") and c not in ("PUMP_SIDE:RIGHT", "PUMP_SIDE:BOTH", "PUMP:1")
+                )
+            self._queue.insert(1 if self._queue and self._queue[0] == "ESTOP" else 0, cmd)
+        elif cmd == "RESET_ESTOP":
+            self._queue.append(cmd)
+        elif cmd.startswith("MOVE:"):
+            if self._blocked:
+                return False
+            self._queue = deque(c for c in self._queue if not c.startswith("MOVE:"))
+            self._queue.append(cmd)
+        elif cmd.startswith(("PUMP:", "PUMP_LEFT:", "PUMP_RIGHT:", "PUMP_SIDE:")):
+            if self._blocked:
+                return False
+            if cmd.startswith(("PUMP_SIDE:", "PUMP:")):
+                self._queue = deque(
+                    c for c in self._queue
+                    if not c.startswith(("PUMP:", "PUMP_LEFT:", "PUMP_RIGHT:", "PUMP_SIDE:"))
+                )
+            else:
+                prefix = cmd.split(":")[0] + ":"
+                self._queue = deque(
+                    c for c in self._queue
+                    if not c.startswith(prefix) and not c.startswith(("PUMP_SIDE:", "PUMP:"))
+                )
+            self._queue.append(cmd)
+        elif cmd not in self._queue and len(self._queue) < 40:
+            self._queue.append(cmd)
+        self._pending.notify()
+        return True
+
     def _enqueue_nowait(self, cmd: str) -> None:
         with self._pending:
-            if cmd == "ESTOP":
-                self._blocked = True
-                self._estop_generation += 1
-                self._queue.clear()
-                self._queue.appendleft(cmd)
-            elif cmd == "STOP":
-                self._queue = deque(c for c in self._queue if not c.startswith("MOVE:") and c != "STOP")
-                self._queue.insert(1 if self._queue and self._queue[0] == "ESTOP" else 0, cmd)
-            elif cmd in ("PUMP:0", "PUMP_LEFT:0", "PUMP_RIGHT:0", "PUMP_SIDE:OFF"):
-                if cmd in ("PUMP:0", "PUMP_SIDE:OFF"):
-                    self._queue = deque(
-                        c for c in self._queue
-                        if not (c.startswith("PUMP:") or c.startswith("PUMP_LEFT:") or c.startswith("PUMP_RIGHT:") or c.startswith("PUMP_SIDE:"))
-                    )
-                else:
-                    prefix = cmd.split(":")[0] + ":"
-                    self._queue = deque(c for c in self._queue if not c.startswith(prefix))
-                self._queue.insert(1 if self._queue and self._queue[0] == "ESTOP" else 0, cmd)
-            elif cmd == "RESET_ESTOP":
-                self._queue.append(cmd)
-            elif cmd.startswith(("MOVE:", "PUMP:", "PUMP_LEFT:", "PUMP_RIGHT:", "PUMP_SIDE:")):
-                if self._blocked:
-                    return
-                prefix = cmd.split(":")[0] + ":"
-                self._queue = deque(c for c in self._queue if not c.startswith(prefix))
-                self._queue.append(cmd)
-            elif cmd not in self._queue and len(self._queue) < 40:
-                self._queue.append(cmd)
-            self._pending.notify()
+            self._enqueue_locked(cmd)
 
     def send_command(self, cmd: str) -> None:
         cmd = cmd.strip()
@@ -145,41 +182,26 @@ class ArduinoUnoController:
         self._enqueue_nowait(cmd)
 
     def send_command_verified(self, cmd: str, timeout: float = 0.6) -> bool:
-        """Send a command and wait for Arduino ACK; returns False if unacknowledged or faulted."""
+        """Send a command and wait for this exact command's ACK from the Arduino worker."""
         cmd = cmd.strip()
         if not cmd:
             return False
         if not self.get_status()["connected"] and not settings.simulation_mode:
             return False
-        if self._blocked and cmd.startswith(("MOVE:", "PUMP:", "PUMP_LEFT:", "PUMP_RIGHT:", "PUMP_SIDE:")):
-            if cmd not in ("PUMP:0", "PUMP_LEFT:0", "PUMP_RIGHT:0", "PUMP_SIDE:OFF"):
+        ev = threading.Event()
+        result = [False]
+        with self._pending:
+            if not self._enqueue_locked(cmd):
                 return False
-        # For simulated mode or live queue, dispatch through single worker
-        if settings.simulation_mode:
-            self._enqueue_nowait(cmd)
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                st = self.get_status()
-                if st["last_command_ack"] == f"ACK:{cmd}" or st["last_ack"] == f"ACK:{cmd}":
-                    return True
-                if st["last_ack"].startswith("ERR:"):
-                    return False
-                time.sleep(0.01)
+            self._waiters.setdefault(cmd, []).append((ev, result))
+        if not ev.wait(timeout):
+            with self._pending:
+                entries = self._waiters.get(cmd, [])
+                self._waiters[cmd] = [(e, r) for (e, r) in entries if e is not ev]
+                if not self._waiters[cmd]:
+                    self._waiters.pop(cmd, None)
             return False
-        # Hardware mode: check connection and wait for ACK
-        prev_ack = self.get_status()["last_command_ack"]
-        self._enqueue_nowait(cmd)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            st = self.get_status()
-            if not st["connected"] or st["comm_timed_out"]:
-                return False
-            if st["last_command_ack"] == f"ACK:{cmd}" and st["last_command_ack"] != prev_ack:
-                return True
-            if st["last_command_ack"] == f"ACK:{cmd}":
-                return True
-            time.sleep(0.015)
-        return False
+        return result[0]
 
     def send_move(self, left: int, right: int) -> None:
         left_c = max(-100, min(100, int(left)))
@@ -270,16 +292,22 @@ class ArduinoUnoController:
                 continue
             if settings.simulation_mode:
                 self._handle_simulated_command(cmd)
-                if cmd != "HEARTBEAT":
-                    with self._lock:
-                        self.status.last_command_ack = self.status.last_ack
+                with self._lock:
+                    ack = self.status.last_ack
+                    if cmd != "HEARTBEAT":
+                        self.status.last_command_ack = ack
+                ok = not ack.startswith("ERR:")
+                with self._pending:
+                    self._resolve_waiters_locked(cmd, ok)
                 if cmd == "RESET_ESTOP":
                     with self._pending:
                         if generation == self._estop_generation:
                             self._blocked = False
                             self._reset_ack.set()
             else:
-                self._handle_hardware_command(cmd, generation)
+                ok = self._handle_hardware_command(cmd, generation)
+                with self._pending:
+                    self._resolve_waiters_locked(cmd, ok)
 
     def _sync_aggregate_flags_locked(self) -> None:
         self.status.pump_on = self.status.left_pump_on or self.status.right_pump_on
@@ -505,6 +533,16 @@ class ArduinoUnoController:
             line = self._serial.readline().decode("utf-8", errors="replace").strip()
             if line.startswith("EVENT:"):
                 self._db.add_event("WARNING", "arduino", line)
+                if line == "EVENT:WATCHDOG_TIMEOUT":
+                    raise RuntimeError("Arduino watchdog timed out")
+                elif line == "EVENT:PUMP_LEFT_TIMEOUT":
+                    with self._lock:
+                        self.status.left_pump_on = False
+                        self._sync_aggregate_flags_locked()
+                elif line == "EVENT:PUMP_RIGHT_TIMEOUT":
+                    with self._lock:
+                        self.status.right_pump_on = False
+                        self._sync_aggregate_flags_locked()
             elif line.startswith("READY:"):
                 continue
             elif line.startswith("ERR:"):
@@ -524,6 +562,7 @@ class ArduinoUnoController:
             self._blocked = True
             self._estop_generation += 1
             self._queue.clear()
+            self._fail_all_waiters_locked()
         with self._lock:
             self.status.connected = False
             self.status.comm_timed_out = True
@@ -578,17 +617,17 @@ class ArduinoUnoController:
             time.sleep(0.25)
             return False
 
-    def _handle_hardware_command(self, cmd: str, generation: Optional[int] = None) -> None:
+    def _handle_hardware_command(self, cmd: str, generation: Optional[int] = None) -> bool:
         from datetime import datetime, timezone
         reconnecting = self._serial is None or not self._serial.is_open
         if not self._ensure_port() or reconnecting:
-            return
+            return False
         with self._pending:
             blocked = self._blocked
             generation = self._estop_generation if generation is None else generation
         if blocked and cmd.startswith(("MOVE:", "PUMP:", "PUMP_LEFT:", "PUMP_RIGHT:", "PUMP_SIDE:")):
             if cmd not in ("PUMP:0", "PUMP_LEFT:0", "PUMP_RIGHT:0", "PUMP_SIDE:OFF"):
-                return
+                return False
         try:
             self._exchange(cmd)
             with self._lock:
@@ -670,5 +709,7 @@ class ArduinoUnoController:
                     expected_latch = self._blocked
                 if values["ESTOP"] == "1" and not expected_latch:
                     raise RuntimeError("Arduino independently latched E-STOP")
+            return True
         except Exception as exc:
             self._report_fault(f"Arduino UART command fault: {exc}")
+            return False
