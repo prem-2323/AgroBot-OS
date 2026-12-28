@@ -646,3 +646,49 @@ def test_phase9_complete_scenarios_a_through_j(tmp_db, monkeypatch):
         arduino.stop()
 
 
+def test_passive_live_detection_runs_without_spraying_when_auto_mode_off(tmp_db, monkeypatch):
+    """Live online cameras auto-inspect fresh frames continuously without spraying when auto_mode_enabled=False."""
+    import numpy as np
+
+    cams = DualCameraManager(tmp_db)
+    detector = DiseaseDetector(tmp_db)
+    dual_det = DualDetectionManager(cams, detector, tmp_db)
+    arduino = ArduinoUnoController(tmp_db)
+    safety = SafetyManager(tmp_db)
+    engine = SprayDecisionEngine(arduino, safety, dual_det, tmp_db)
+
+    frame = np.full((240, 320, 3), 70, dtype=np.uint8)
+    with cams.left._lock:
+        cams.left._latest_frame = frame
+        cams.left._last_frame_at = time.monotonic()
+        cams.left._frame_seq = 1
+        cams.left._healthy = True
+
+    monkeypatch.setattr(
+        detector,
+        "inspect_bgr_frame",
+        lambda *args, **kwargs: {
+            "status": "maize_leaf",
+            "condition": "Common_Rust",
+            "confidence": 0.91,
+            "latency_ms": 4.0,
+        },
+    )
+
+    arduino.start()
+    try:
+        arduino.send_reset_estop()
+        time.sleep(0.05)
+        st = engine.step_once()
+        assert st["auto_mode_enabled"] is False
+        assert st["decision"] == "NONE"
+        assert st["left"]["active"] is False and st["right"]["active"] is False
+        det_left = dual_det.get_side_status("left")
+        assert det_left["status"] == "diseased"
+        assert det_left["condition"] == "Common_Rust"
+        assert det_left["consecutive_disease_frames"] == 1
+    finally:
+        engine.stop()
+        arduino.stop()
+
+

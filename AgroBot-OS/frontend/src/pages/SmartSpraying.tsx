@@ -40,7 +40,7 @@ export function SmartSpraying({
     [cycles, setCycles] = useState(5),
     [auto, setAuto] = useState(false),
     [confirmed, setConfirmed] = useState(false),
-    [dualAutoConfirm, setDualAutoConfirm] = useState(false);
+    [dualAutoConfirm, setDualAutoConfirm] = useState(true);
   const events = useData(api.getSprayHistory, 1500),
     patrol = state.ai_patrol,
     dualSpray = state.dual_spray,

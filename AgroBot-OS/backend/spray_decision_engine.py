@@ -51,6 +51,7 @@ class SprayDecisionEngine:
         self._thread: Optional[threading.Thread] = None
 
         self.auto_mode_enabled: bool = False
+        self.live_detection_enabled: bool = True
         self.decision: str = "NONE"
         self.decision_reason: str = "Idle"
         self.pulse_duration_sec: float = settings.spray_pulse_duration_sec
@@ -325,9 +326,20 @@ class SprayDecisionEngine:
                         self._stop_side_locked(side_key, reason=f"{side_key.upper()} camera became unavailable")
 
             auto_on = self.auto_mode_enabled
+            live_detect = self.live_detection_enabled
             pulse_dur = self.pulse_duration_sec
 
         if not auto_on:
+            if live_detect:
+                for side_key in ("left", "right"):
+                    ch = self._detections._cameras.get_channel(side_key)
+                    frame, age_ms, _seq = ch.get_latest_frame_with_seq()
+                    if frame is not None and age_ms <= settings.camera_stale_ms:
+                        self._detections.inspect_side(side_key, save_capture=False, require_fresh_frame=True)
+                with self._lock:
+                    if not self.auto_mode_enabled:
+                        self.decision = "NONE"
+                        self.decision_reason = "Live AI monitoring active · enable Automatic Mode to spray"
             return self.get_status()
 
         # 2. Evaluate fresh left/right camera detections (never falsely confirm repeated frozen frames)

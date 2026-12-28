@@ -215,7 +215,7 @@ export function Dashboard({
   const [showSim3D, setShowSim3D] = useState(false);
   const [speed, setSpeed] = useState(30);
   const [sprayDur, setSprayDur] = useState(2.0);
-  const [autoConfirm, setAutoConfirm] = useState(false);
+  const [autoConfirm, setAutoConfirm] = useState(true);
   const [inspectBusy, setInspectBusy] = useState<"left" | "right" | null>(null);
 
   const arduino = state.arduino || state.esp32;
@@ -236,6 +236,7 @@ export function Dashboard({
     ready &&
     !state.safety.estop_latched &&
     (state.simulation_mode || arduino.connected);
+  const fullAutoActive = Boolean(dualSpray?.auto_mode_enabled) || state.vision_active;
 
   const rows = analytics?.inspections || [];
   const diseaseDist = (reports?.disease_stats || []).slice(0, 6).map((d) => ({
@@ -291,11 +292,49 @@ export function Dashboard({
                 ? "SIMULATION ENVIRONMENT"
                 : "HARDWARE CONNECTED"}
             </Badge>
+            {!fullAutoActive ? (
+              <Action
+                variant="primary"
+                disabled={!sprayReady}
+                notify={notify}
+                onClick={async () => {
+                  await api.setSprayAutoMode({
+                    enabled: true,
+                    confirmed: true,
+                    pulse_duration_sec: sprayDur,
+                  });
+                  await api.startVision();
+                }}
+                success="Full Automatic Mode started (AI scan + steering + spray)"
+              >
+                <Route size={15} /> Start Automatic Mode
+              </Action>
+            ) : (
+              <Action
+                variant="danger"
+                notify={notify}
+                onClick={async () => {
+                  if (state.vision_active) {
+                    await api.stopVision();
+                  }
+                  if (dualSpray?.auto_mode_enabled) {
+                    await api.setSprayAutoMode({
+                      enabled: false,
+                      confirmed: true,
+                    });
+                  }
+                }}
+                success="Automatic Mode stopped"
+              >
+                <Square size={14} /> Stop Automatic Mode
+              </Action>
+            )}
             <button
-              className="button primary"
+              type="button"
+              className="button secondary"
               onClick={() => onNavigate("scanner")}
             >
-              <Camera size={15} /> Start crop inspection <ArrowRight size={14} />
+              <Camera size={15} /> Crop Scanner <ArrowRight size={14} />
             </button>
           </>
         }
@@ -665,17 +704,24 @@ export function Dashboard({
               variant={state.mode === "manual" ? "primary" : "secondary"}
               disabled={!ready}
               notify={notify}
-              onClick={() => api.setMode("manual")}
+              onClick={async () => {
+                if (state.vision_active) await api.stopVision();
+                await api.setMode("manual");
+              }}
               success="Manual mode active"
             >
               <Gamepad2 size={14} /> Manual Mode
             </Action>
             <Action
-              variant={state.mode === "vision" ? "primary" : "secondary"}
-              disabled={!ready}
+              variant={
+                state.mode === "vision" && state.vision_active
+                  ? "primary"
+                  : "secondary"
+              }
+              disabled={!sprayReady}
               notify={notify}
-              onClick={() => api.setMode("vision")}
-              success="Vision mode active"
+              onClick={api.startVision}
+              success="Autonomous Vision navigation active"
             >
               <Route size={14} /> Auto / Vision Mode
             </Action>
