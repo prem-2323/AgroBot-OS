@@ -33,6 +33,9 @@ class CameraChannel:
         self._frame_seq: int = 0
         self._fps: float = 0.0
         self._healthy: bool = False
+        self._frozen: bool = False
+        self._prev_hw_sig: Optional[bytes] = None
+        self._frozen_streak: int = 0
         self._last_error: Optional[str] = None
         self._sim_scene: str = "rows" if side == "left" else "rows"
         self._sample_cache: Dict[str, np.ndarray] = {}
@@ -112,6 +115,7 @@ class CameraChannel:
                 "side": self.side,
                 "device_index": self.device_index,
                 "healthy": healthy,
+                "frozen": self._frozen,
                 "simulation": not hw,
                 "sim_scene": self._sim_scene if not hw else None,
                 "fps": round(self._fps, 1),
@@ -152,18 +156,40 @@ class CameraChannel:
                 frame, err = self._read_hardware_frame()
 
             if frame is not None:
-                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                if ok:
-                    frame_count += 1
+                is_frozen_hw = False
+                if self._uses_hardware():
+                    sig = frame[::16, ::16].tobytes()
+                    if sig == self._prev_hw_sig:
+                        self._frozen_streak += 1
+                    else:
+                        self._prev_hw_sig = sig
+                        self._frozen_streak = 0
+                    if self._frozen_streak >= max(30, settings.camera_fps * 2):
+                        is_frozen_hw = True
+                else:
+                    self._frozen_streak = 0
+                    self._prev_hw_sig = None
+
+                if is_frozen_hw:
                     with self._lock:
-                        self._latest_frame = frame
-                        self._latest_jpeg = buf.tobytes()
-                        self._last_frame_at = time.monotonic()
-                        self._frame_seq += 1
-                        self._healthy = True
-                        self._last_error = None
+                        self._frozen = True
+                        self._healthy = False
+                        self._last_error = f"{self.side.upper()} hardware camera feed frozen"
+                else:
+                    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if ok:
+                        frame_count += 1
+                        with self._lock:
+                            self._frozen = False
+                            self._latest_frame = frame
+                            self._latest_jpeg = buf.tobytes()
+                            self._last_frame_at = time.monotonic()
+                            self._frame_seq += 1
+                            self._healthy = True
+                            self._last_error = None
             else:
                 with self._lock:
+                    self._frozen = False
                     self._healthy = False
                     self._latest_frame = None
                     self._latest_jpeg = None

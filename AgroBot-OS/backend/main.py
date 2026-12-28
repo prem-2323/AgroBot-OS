@@ -273,6 +273,9 @@ def build_state_snapshot() -> Dict[str, Any]:
         "ai": {
             "model_loaded": disease_detector.model_loaded,
             "model_name": disease_detector.model_name,
+            "model_variant": disease_detector.model_variant,
+            "model_load_ms": disease_detector.model_load_ms,
+            "localization_method": "prototype_foliage_roi",
             "last_result": disease_detector.last_result,
         },
         "ai_patrol": mission_mgr.get_ai_patrol_status(),

@@ -51,24 +51,17 @@ import {
   useData,
 } from "../ui";
 import { FieldSimulationView } from "../components/FieldSimulationView";
+import { LeafOverlay, QualityBadge, v3BadgeInfo } from "../components/LeafOverlay";
 import { chartTooltip } from "./Reports";
 
 function sideLabel(det: SideDetectionStatus | undefined): {
   text: string;
   tone: "good" | "warn" | "danger" | "neutral";
 } {
-  if (!det || !det.camera_healthy || det.status === "camera_offline") {
-    return { text: "Camera Offline", tone: "danger" };
-  }
-  if (!det.timestamp && det.raw_status === "awaiting_scan") {
-    return { text: "Awaiting Scan", tone: "neutral" };
-  }
-  if (det.status === "healthy") return { text: "Healthy", tone: "good" };
-  if (det.status === "diseased") return { text: "Disease Detected", tone: "danger" };
-  return { text: "Uncertain", tone: "warn" };
+  return v3BadgeInfo(det?.v3_state, det?.camera_healthy ?? false, det?.raw_status);
 }
 
-function DualCamCard({
+export function DualCamCard({
   side,
   cam,
   det,
@@ -123,18 +116,27 @@ function DualCamCard({
             <small>{cam?.last_error || "No video signal"}</small>
           </div>
         ) : (
-          <img
-            src={assetUrl(streamPath)}
-            alt={`${side} maize inspection camera`}
-            onError={() => setFailed(true)}
-          />
+          <>
+            <img
+              src={assetUrl(streamPath)}
+              alt={`${side} maize inspection camera`}
+              onError={() => setFailed(true)}
+            />
+            <LeafOverlay leaves={det?.leaves} />
+          </>
         )}
         <div className="camera-label">
           <Badge tone={healthy ? "good" : "danger"}>
             {side.toUpperCase()} CAM
           </Badge>
           <span>
-            {cam ? (cam.simulation ? "SIMULATED STREAM" : "LIVE WEBCAM") : simulation ? "SIMULATED STREAM" : "LIVE WEBCAM"}
+            {cam
+              ? cam.simulation
+                ? "SIMULATED STREAM"
+                : "LIVE WEBCAM"
+              : simulation
+                ? "SIMULATED STREAM"
+                : "LIVE WEBCAM"}
           </span>
         </div>
         {det && (
@@ -146,7 +148,7 @@ function DualCamCard({
               bottom: 30,
               padding: "4px 8px",
               borderRadius: 6,
-              background: "rgba(9, 17, 29, 0.82)",
+              background: "rgba(9, 17, 29, 0.84)",
               color: "#edf5fa",
               fontSize: 11,
               display: "flex",
@@ -156,12 +158,17 @@ function DualCamCard({
           >
             <span>
               AI: {det.condition ? human(det.condition) : badge.text}
+              {det.category ? ` (${human(det.category)})` : ""} ·{" "}
+              {det.leaf_count ?? 0} leaf ROI
             </span>
             <strong>{pct(det.confidence)}</strong>
           </div>
         )}
         <div className="camera-footer">
-          <span>{cam?.resolution || "Unavailable"}</span>
+          <span>
+            {cam?.resolution || "Unavailable"}
+            {cam?.frozen ? " · FROZEN" : ""}
+          </span>
           <span>{cam?.fps ?? 0} FPS</span>
         </div>
       </div>
@@ -175,11 +182,14 @@ function DualCamCard({
           flexWrap: "wrap",
         }}
       >
-        <small>
-          {det?.timestamp
-            ? `Last scan: ${new Date(det.timestamp).toLocaleTimeString()} · ${fmt(det.latency_ms, " ms")}`
-            : "Awaiting inspection"}
-        </small>
+        <div className="inline-actions">
+          <small>
+            {det?.timestamp
+              ? `Last scan: ${new Date(det.timestamp).toLocaleTimeString()} · ${fmt(det.latency_ms, " ms")}`
+              : "Awaiting inspection"}
+          </small>
+          <QualityBadge quality={det?.quality} />
+        </div>
         <button
           type="button"
           className="button secondary"
@@ -515,8 +525,14 @@ export function Dashboard({
               Condition
               <strong>
                 {item.st?.condition
-                  ? human(item.st.condition)
+                  ? `${human(item.st.condition)}${item.st.category ? ` (${human(item.st.category)})` : ""}`
                   : item.b.text}
+              </strong>
+            </div>
+            <div className="label-value">
+              Localized Leaves / Latency
+              <strong>
+                {item.st?.leaf_count ?? 0} ROI(s) · {fmt(item.st?.latency_ms, " ms")}
               </strong>
             </div>
             <div className="label-value">
@@ -535,6 +551,27 @@ export function Dashboard({
                 {item.st?.stable_disease_confirmed ? "YES" : "NO"}
               </strong>
             </div>
+            {item.st?.leaves && item.st.leaves.length > 0 && (
+              <div style={{ marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                <small style={{ display: "block", marginBottom: 4 }}>
+                  Per-leaf tracked ROIs:
+                </small>
+                {item.st.leaves.map((l) => (
+                  <div
+                    key={`${l.leaf_index}-${l.track_id || ""}`}
+                    className="label-value"
+                    style={{ fontSize: 12 }}
+                  >
+                    <span>
+                      Leaf {l.track_id || l.leaf_index} [{l.bbox.join(", ")}]
+                    </span>
+                    <strong>
+                      {l.condition ? human(l.condition) : l.v3_state} ({pct(l.confidence)})
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
         ))}
       </div>

@@ -8,6 +8,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { api, assetUrl } from "../services/api";
+import { LeafOverlay, QualityBadge, v3BadgeInfo } from "../components/LeafOverlay";
 import { BotStateSnapshot, DiseaseResult, InspectionRecord } from "../types";
 import {
   Action,
@@ -137,14 +138,18 @@ export function DiseaseDetection({
   };
   const shown = result || state.ai.last_result;
   const top3 = shown?.top_predictions?.slice(0, 3) || [];
+  const isAccepted =
+    shown?.status === "maize_leaf" || shown?.status === "accepted";
   const guidance =
-    shown?.status === "accepted" && shown.condition
+    isAccepted && shown?.condition
       ? GUIDANCE[shown.condition] ||
         "Review with an agronomist before taking field action."
-      : shown?.status === "uncertain"
-        ? "Confidence is below the 65% screening threshold. Retake a well-lit, close-up photograph of a single maize leaf."
-        : shown?.status === "non_maize"
-          ? "Maize leaf presence gate rejected this image. Ensure the frame contains a close-up maize leaf."
+      : shown?.v3_state === "UNCERTAIN" || shown?.status === "uncertain"
+        ? "Confidence or image quality is below threshold. Ensure good lighting, sharp focus, and a clear view of a maize leaf."
+        : shown?.v3_state === "NO_MAIZE_LEAF" ||
+            shown?.status === "no_maize_leaf" ||
+            shown?.status === "non_maize"
+          ? "Stage A/B rejected this frame as soil, indoor clutter, or a non-maize object."
           : null;
   return (
     <>
@@ -303,37 +308,41 @@ export function DiseaseDetection({
           ) : shown ? (
             <div className="stack">
               {(shown.image_path || previewUrl) && (
-                <img
-                  className="result-image"
-                  src={
-                    shown.image_path
-                      ? assetUrl(shown.image_path)
-                      : previewUrl || ""
-                  }
-                  alt="Inspected image"
-                />
+                <div style={{ position: "relative", overflow: "hidden", borderRadius: 10 }}>
+                  <img
+                    className="result-image"
+                    style={{ display: "block", width: "100%" }}
+                    src={
+                      shown.image_path
+                        ? assetUrl(shown.image_path)
+                        : previewUrl || ""
+                    }
+                    alt="Inspected image"
+                  />
+                  <LeafOverlay leaves={shown.leaves} />
+                </div>
               )}
               <div>
                 <div className="inline-actions">
                   <ResultStatus status={shown.status} />
-                  <Badge
-                    tone={
-                      (shown.maize_leaf_score ?? 0) >= 0.5 ? "good" : "warn"
-                    }
-                  >
-                    {(shown.maize_leaf_score ?? 0) >= 0.5
-                      ? "Maize leaf detected"
-                      : "Non-maize / low leaf score"}
-                  </Badge>
+                  {(() => {
+                    const v3b = v3BadgeInfo(shown.v3_state, true);
+                    return <Badge tone={v3b.tone}>{v3b.text}</Badge>;
+                  })()}
+                  <QualityBadge quality={shown.quality} />
                 </div>
                 <h2 style={{ fontSize: 24, marginTop: 7 }}>
                   {shown.condition
-                    ? human(shown.condition)
-                    : human(shown.status)}
+                    ? `${human(shown.condition)}${shown.category ? ` (${human(shown.category)})` : ""}`
+                    : human(shown.v3_state || shown.status)}
                 </h2>
                 {shown.reason && (
                   <p style={{ color: "var(--muted)" }}>{shown.reason}</p>
                 )}
+              </div>
+              <div className="label-value">
+                Localized Leaves (Stage A Prototype ROI)
+                <strong>{shown.leaf_count ?? shown.leaves?.length ?? 0}</strong>
               </div>
               <div className="label-value">
                 Condition confidence<strong>{pct(shown.confidence)}</strong>
@@ -343,11 +352,35 @@ export function DiseaseDetection({
                 <strong>{pct(shown.maize_leaf_score)}</strong>
               </div>
               <div className="label-value">
-                Inference latency
+                Inference latency / Classifier
                 <strong>
                   {shown.latency_ms == null ? "—" : shown.latency_ms + " ms"}
+                  {shown.model_variant ? ` · ${shown.model_variant.toUpperCase()}` : ""}
                 </strong>
               </div>
+              {shown.leaves && shown.leaves.length > 0 && (
+                <div>
+                  <h3 style={{ fontSize: 13, marginBottom: 6 }}>
+                    Per-leaf Stage A + B breakdown
+                  </h3>
+                  {shown.leaves.map((leaf) => (
+                    <div
+                      key={`${leaf.leaf_index}-${leaf.track_id || ""}`}
+                      className="label-value"
+                      style={{ fontSize: 12 }}
+                    >
+                      <span>
+                        Leaf #{leaf.leaf_index} [{leaf.bbox.join(", ")}]
+                        {leaf.is_fallback_full_frame ? " (full close-up)" : ""}
+                      </span>
+                      <strong>
+                        {leaf.condition ? human(leaf.condition) : leaf.v3_state} ·{" "}
+                        {pct(leaf.confidence)}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              )}
               {top3.length ? (
                 <div>
                   <h3 style={{ fontSize: 13, marginBottom: 8 }}>
@@ -382,8 +415,7 @@ export function DiseaseDetection({
                 </div>
               )}
               <small>
-                Image-level screening only. Grad-CAM, lesion bounding boxes and
-                severity percentages are not generated by this quantized graph.
+                Stage A uses an OpenCV prototype foliage ROI localizer (not a trained YOLO detector). Stage B runs MobileNetV2 FP32 + INT8 leaf verification. Grad-CAM &amp; severity percentages are not generated.
               </small>
             </div>
           ) : (

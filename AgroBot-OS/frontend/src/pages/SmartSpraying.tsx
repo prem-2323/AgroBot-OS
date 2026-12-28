@@ -9,6 +9,8 @@ import {
   Wifi,
 } from "lucide-react";
 import { api } from "../services/api";
+import { QualityBadge, v3BadgeInfo } from "../components/LeafOverlay";
+import { DualCamCard } from "./Dashboard";
 import { BotStateSnapshot } from "../types";
 import {
   Action,
@@ -40,7 +42,8 @@ export function SmartSpraying({
     [cycles, setCycles] = useState(5),
     [auto, setAuto] = useState(false),
     [confirmed, setConfirmed] = useState(false),
-    [dualAutoConfirm, setDualAutoConfirm] = useState(true);
+    [dualAutoConfirm, setDualAutoConfirm] = useState(true),
+    [inspectBusy, setInspectBusy] = useState<"left" | "right" | null>(null);
   const events = useData(api.getSprayHistory, 1500),
     patrol = state.ai_patrol,
     dualSpray = state.dual_spray,
@@ -124,8 +127,65 @@ export function SmartSpraying({
       </div>
 
       <Card
+        title="Live Dual-Camera AI Streams & Per-Leaf Results"
+        subtitle="Independent Left & Right live pipelines with prototype leaf bounding boxes, quality status & latency"
+        className="mt"
+        action={
+          <Badge tone={dualDet?.model_loaded ? "good" : "danger"}>
+            {dualDet?.model_variant?.toUpperCase() || "FP32"} ·{" "}
+            {dualDet?.model_name || "Unavailable"}
+          </Badge>
+        }
+      >
+        <div className="grid two">
+          <DualCamCard
+            side="left"
+            cam={dualCam.left}
+            det={dualDet?.left}
+            simulation={state.simulation_mode}
+            busy={inspectBusy !== null}
+            onInspect={async () => {
+              setInspectBusy("left");
+              try {
+                await api.inspectLeftCamera();
+                notify("Left camera inspection completed");
+              } catch (e) {
+                notify(
+                  e instanceof Error ? e.message : "Left inspect failed",
+                  "error",
+                );
+              } finally {
+                setInspectBusy(null);
+              }
+            }}
+          />
+          <DualCamCard
+            side="right"
+            cam={dualCam.right}
+            det={dualDet?.right}
+            simulation={state.simulation_mode}
+            busy={inspectBusy !== null}
+            onInspect={async () => {
+              setInspectBusy("right");
+              try {
+                await api.inspectRightCamera();
+                notify("Right camera inspection completed");
+              } catch (e) {
+                notify(
+                  e instanceof Error ? e.message : "Right inspect failed",
+                  "error",
+                );
+              } finally {
+                setInspectBusy(null);
+              }
+            }}
+          />
+        </div>
+      </Card>
+
+      <Card
         title="Dual-Camera Detection & Actuator Status"
-        subtitle="Live left/right camera health, AI results, both-pump state and Arduino feedback"
+        subtitle="Live left/right camera health, AI results, per-leaf ROIs, both-pump state and Arduino feedback"
         className="mt"
         action={
           <div className="inline-actions">
@@ -140,60 +200,99 @@ export function SmartSpraying({
         }
       >
         <div className="grid two">
-          <div className="stack">
-            <div className="label-value">
-              Left Camera
-              <Badge tone={dualCam.left?.healthy ? "good" : "danger"}>
-                {dualCam.left?.healthy ? "Online" : "Offline"}
-              </Badge>
-            </div>
-            <div className="label-value">
-              Left Disease Result
-              <strong>
-                {dualDet?.left.condition
-                  ? human(dualDet.left.condition)
-                  : human(dualDet?.left.status)}
-              </strong>
-            </div>
-            <div className="label-value">
-              Left Confidence
-              <strong>{pct(dualDet?.left.confidence)}</strong>
-            </div>
-            <div className="label-value">
-              Left Cooldown / Max Pulse
-              <strong>
-                {dualSpray?.left.cooldown_remaining_sec ?? 0}s /{" "}
-                {state.safety.pump_max_duration_sec}s
-              </strong>
-            </div>
-          </div>
-          <div className="stack">
-            <div className="label-value">
-              Right Camera
-              <Badge tone={dualCam.right?.healthy ? "good" : "danger"}>
-                {dualCam.right?.healthy ? "Online" : "Offline"}
-              </Badge>
-            </div>
-            <div className="label-value">
-              Right Disease Result
-              <strong>
-                {dualDet?.right.condition
-                  ? human(dualDet.right.condition)
-                  : human(dualDet?.right.status)}
-              </strong>
-            </div>
-            <div className="label-value">
-              Right Confidence
-              <strong>{pct(dualDet?.right.confidence)}</strong>
-            </div>
-            <div className="label-value">
-              Right Cooldown / Emergency Stop
-              <strong>
-                {dualSpray?.right.cooldown_remaining_sec ?? 0}s ·{" "}
-                {state.safety.estop_latched ? "LATCHED" : "Clear"}
-              </strong>
-            </div>
-          </div>
+          {(
+            [
+              {
+                label: "Left",
+                cam: dualCam.left,
+                det: dualDet?.left,
+                pump: dualSpray?.left,
+              },
+              {
+                label: "Right",
+                cam: dualCam.right,
+                det: dualDet?.right,
+                pump: dualSpray?.right,
+              },
+            ] as const
+          ).map((item) => {
+            const v3 = v3BadgeInfo(
+              item.det?.v3_state,
+              item.cam?.healthy ?? false,
+              item.det?.raw_status,
+            );
+            return (
+              <div key={item.label} className="stack">
+                <div className="label-value">
+                  {item.label} Camera (
+                  {item.cam?.simulation ? "Simulated" : "Hardware"})
+                  <Badge tone={item.cam?.healthy ? "good" : "danger"}>
+                    {item.cam?.healthy ? "Online" : "Offline"}
+                  </Badge>
+                </div>
+                <div className="label-value">
+                  {item.label} V3 State
+                  <Badge tone={v3.tone}>{v3.text}</Badge>
+                </div>
+                <div className="label-value">
+                  {item.label} Disease / Leaf Count
+                  <strong>
+                    {item.det?.condition
+                      ? `${human(item.det.condition)}${item.det.category ? ` (${human(item.det.category)})` : ""}`
+                      : v3.text}{" "}
+                    · {item.det?.leaf_count ?? 0} ROI
+                  </strong>
+                </div>
+                <div className="label-value">
+                  {item.label} Confidence / Latency
+                  <strong>
+                    {pct(item.det?.confidence)} ·{" "}
+                    {item.det?.latency_ms == null
+                      ? "—"
+                      : `${item.det.latency_ms} ms`}
+                  </strong>
+                </div>
+                <div className="label-value">
+                  {item.label} Image Quality
+                  <QualityBadge quality={item.det?.quality} />
+                </div>
+                <div className="label-value">
+                  {item.label} Cooldown / Emergency Stop
+                  <strong>
+                    {item.pump?.cooldown_remaining_sec ?? 0}s ·{" "}
+                    {state.safety.estop_latched ? "LATCHED" : "Clear"}
+                  </strong>
+                </div>
+                {item.det?.leaves && item.det.leaves.length > 0 && (
+                  <div
+                    style={{
+                      paddingTop: 6,
+                      borderTop: "1px solid var(--border)",
+                    }}
+                  >
+                    <small style={{ display: "block", marginBottom: 4 }}>
+                      {item.label} Per-Leaf Details:
+                    </small>
+                    {item.det.leaves.map((l) => (
+                      <div
+                        key={`${l.leaf_index}-${l.track_id || ""}`}
+                        className="label-value"
+                        style={{ fontSize: 12 }}
+                      >
+                        <span>
+                          {l.track_id || `#${l.leaf_index}`} [{l.bbox.join(", ")}]
+                        </span>
+                        <strong>
+                          {l.condition ? human(l.condition) : l.v3_state} ·{" "}
+                          {pct(l.confidence)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </Card>
       <div className="grid two mt">

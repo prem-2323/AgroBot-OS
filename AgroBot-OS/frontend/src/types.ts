@@ -44,6 +44,7 @@ export interface DualCameraChannelStatus {
   side: "left" | "right";
   device_index: number;
   healthy: boolean;
+  frozen?: boolean;
   simulation: boolean;
   sim_scene: string | null;
   fps: number;
@@ -65,15 +66,62 @@ export interface DualCamerasStatus {
   right: DualCameraChannelStatus;
 }
 
+export type V3DetectionState =
+  | "HEALTHY"
+  | "DISEASE_DETECTED"
+  | "UNCERTAIN"
+  | "NO_MAIZE_LEAF"
+  | "CAMERA_OFFLINE"
+  | "MODEL_ERROR";
+
+export interface ImageQualityStatus {
+  quality_ok: boolean;
+  blur_score: number;
+  brightness: number;
+  contrast: number;
+  foliage_ratio: number;
+  reason?: string | null;
+}
+
+export interface LeafDetection {
+  leaf_index: number;
+  track_id?: string;
+  camera_side?: string;
+  bbox: number[];
+  normalized_bbox: number[];
+  area_ratio?: number;
+  foliage_ratio?: number;
+  blur_score?: number;
+  brightness?: number;
+  quality_ok?: boolean;
+  is_fallback_full_frame?: boolean;
+  status: string;
+  v3_state: V3DetectionState;
+  condition?: string | null;
+  category?: string | null;
+  confidence: number;
+  maize_leaf_score?: number | null;
+  top_predictions?: { condition: string; category?: string; confidence: number }[];
+  latency_ms?: number | null;
+  reason?: string | null;
+}
+
 export interface SideDetectionStatus {
   camera_side: "left" | "right";
   camera_healthy: boolean;
   status: "healthy" | "diseased" | "uncertain" | "no_maize_leaf" | "camera_offline";
+  v3_state?: V3DetectionState;
   raw_status: string;
   condition: string | null;
+  category?: string | null;
   confidence: number;
   maize_leaf_score: number | null;
-  top_predictions: { condition: string; confidence: number }[];
+  top_predictions: { condition: string; category?: string; confidence: number }[];
+  leaf_count?: number;
+  leaves?: LeafDetection[];
+  quality?: ImageQualityStatus | null;
+  model_variant?: string | null;
+  localization_method?: string;
   latency_ms: number | null;
   timestamp: string | null;
   consecutive_disease_frames: number;
@@ -92,6 +140,8 @@ export interface DualDetectionStatus {
   stability_frames_required: number;
   model_loaded: boolean;
   model_name: string;
+  model_variant?: string;
+  localization_method?: string;
 }
 
 export interface SidePumpStatus {
@@ -136,14 +186,21 @@ export interface VisionState {
 export interface DiseaseResult {
   inspection_id?: number;
   status: string;
+  v3_state?: V3DetectionState;
   condition?: string | null;
+  category?: string | null;
   confidence?: number;
   maize_leaf_score?: number;
   latency_ms?: number;
+  model_variant?: string;
+  localization_method?: string;
+  leaf_count?: number;
+  leaves?: LeafDetection[];
+  quality?: ImageQualityStatus;
   image_path?: string | null;
   timestamp?: string;
   reason?: string;
-  top_predictions?: { condition: string; confidence: number }[];
+  top_predictions?: { condition: string; category?: string; confidence: number }[];
   simulation?: boolean;
   source?: string;
   camera_side?: string;
@@ -246,6 +303,9 @@ export interface BotStateSnapshot {
   ai: {
     model_loaded: boolean;
     model_name: string;
+    model_variant?: string;
+    model_load_ms?: number;
+    localization_method?: string;
     last_result: DiseaseResult | null;
   };
   ai_patrol: {

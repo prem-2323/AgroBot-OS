@@ -1,5 +1,7 @@
 {
-  "model": "maize_leaf_int8.onnx",
+  "pipeline_version": "3.0",
+  "model": "agrobot_v2_mobilenetv2_fp32.onnx",
+  "backup_int8_model": "maize_leaf_int8.onnx",
   "classes": [
     "Common_Rust",
     "Fall_Armyworm",
@@ -10,5 +12,15 @@
     "Leaf_Spot",
     "Maize_Streak_Virus"
   ],
+  "class_categories": {
+    "Common_Rust": "disease",
+    "Fall_Armyworm": "pest",
+    "Grasshopper": "pest",
+    "Healthy": "healthy",
+    "Leaf_Beetle": "pest",
+    "Leaf_Blight": "disease",
+    "Leaf_Spot": "disease",
+    "Maize_Streak_Virus": "disease"
+  },
   "leaf_threshold": 0.11861196160316467
 }

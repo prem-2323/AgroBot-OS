@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     max_mission_duration_sec: float = 300.0
     operator_timeout_sec: float = 1.5
     confidence_threshold: float = Field(0.65, ge=0.3, le=0.99)
+    ai_model_variant: str = "fp32"  # "fp32" | "int8"
+    ai_min_blur_score: float = Field(12.0, ge=1.0, le=500.0)
+    ai_min_brightness: float = Field(35.0, ge=5.0, le=120.0)
+    ai_max_leaves_per_frame: int = Field(4, ge=1, le=8)
+    onnx_intra_threads: int = Field(2, ge=1, le=8)
     vision_min_confidence: float = Field(0.35, ge=0.1, le=0.95)
     vision_base_speed: int = Field(24, ge=10, le=60)
     max_upload_bytes: int = 10 * 1024 * 1024
