@@ -246,7 +246,7 @@ export function ManualDrive({
             <div className="inline-actions">
               <Badge tone="neutral">{dirLabel}</Badge>
               <Badge tone={state.esp32.connected ? "good" : "danger"}>
-                ESP32 {state.esp32.connected ? "online" : "offline"}
+                Arduino {state.esp32.connected ? "online" : "offline"}
               </Badge>
             </div>
           }

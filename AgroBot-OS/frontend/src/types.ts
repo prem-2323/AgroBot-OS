@@ -1,4 +1,5 @@
 export type OperatingMode = "manual" | "route" | "vision" | "ai";
+export type SprayDecision = "NONE" | "LEFT" | "RIGHT" | "BOTH" | "UNCERTAIN";
 
 export interface TelemetryState {
   cpu_percent: number;
@@ -13,21 +14,109 @@ export interface TelemetryState {
   arch: string;
 }
 
-export interface ESP32State {
+export interface ArduinoState {
   connected: boolean;
   simulation: boolean;
   port: string;
+  baud?: number;
   left_speed: number;
   right_speed: number;
   pump_on: boolean;
+  left_pump_on?: boolean;
+  right_pump_on?: boolean;
   light_on: boolean;
+  left_light_on?: boolean;
+  right_light_on?: boolean;
   estop_latched: boolean;
   comm_timed_out: boolean;
   last_ack: string;
   last_command_ack: string;
   last_error: string | null;
   heartbeat_count: number;
+  last_heartbeat_iso?: string | null;
   ack_latency_ms: number | null;
+  reconnect_count?: number;
+}
+
+export type ESP32State = ArduinoState;
+
+export interface DualCameraChannelStatus {
+  side: "left" | "right";
+  device_index: number;
+  healthy: boolean;
+  simulation: boolean;
+  sim_scene: string | null;
+  fps: number;
+  frame_age_ms: number | null;
+  frame_seq: number;
+  resolution: string;
+  last_error: string | null;
+}
+
+export interface DualCamerasStatus {
+  healthy: boolean;
+  all_healthy: boolean;
+  simulation: boolean;
+  fps: number;
+  frame_age_ms: number | null;
+  resolution: string;
+  last_error: string | null;
+  left: DualCameraChannelStatus;
+  right: DualCameraChannelStatus;
+}
+
+export interface SideDetectionStatus {
+  camera_side: "left" | "right";
+  camera_healthy: boolean;
+  status: "healthy" | "diseased" | "uncertain" | "no_maize_leaf" | "camera_offline";
+  raw_status: string;
+  condition: string | null;
+  confidence: number;
+  maize_leaf_score: number | null;
+  top_predictions: { condition: string; confidence: number }[];
+  latency_ms: number | null;
+  timestamp: string | null;
+  consecutive_disease_frames: number;
+  stable_disease_confirmed: boolean;
+  inspection_id: number | null;
+  image_path: string | null;
+  reason: string | null;
+}
+
+export interface DualDetectionStatus {
+  left: SideDetectionStatus;
+  right: SideDetectionStatus;
+  confidence_threshold: number;
+  stability_frames_required: number;
+  model_loaded: boolean;
+  model_name: string;
+}
+
+export interface SidePumpStatus {
+  side: "left" | "right";
+  active: boolean;
+  led_on: boolean;
+  duration_sec: number;
+  remaining_sec: number;
+  cooldown_remaining_sec: number;
+  last_spray_iso: string | null;
+  last_inspection_id: number | null;
+  last_condition: string | null;
+  trigger_count: number;
+}
+
+export interface DualSprayStatus {
+  auto_mode_enabled: boolean;
+  decision: SprayDecision;
+  decision_reason: string;
+  pulse_duration_sec: number;
+  cooldown_sec: number;
+  max_duration_sec: number;
+  simulation: boolean;
+  any_active: boolean;
+  last_event_summary: string | null;
+  left: SidePumpStatus;
+  right: SidePumpStatus;
 }
 
 export interface VisionState {
@@ -54,6 +143,7 @@ export interface DiseaseResult {
   top_predictions?: { condition: string; confidence: number }[];
   simulation?: boolean;
   source?: string;
+  camera_side?: string;
 }
 
 export interface RouteStep {
@@ -92,6 +182,7 @@ export interface InspectionRecord {
   latency_ms?: number | null;
   simulation?: number | null;
   source?: string;
+  camera_side?: string;
 }
 
 export interface MissionRecord {
@@ -123,25 +214,24 @@ export interface BotStateSnapshot {
   operator: { active: boolean; timeout_sec: number };
   spray: {
     active: boolean;
+    legacy_active?: boolean;
     simulation: boolean;
     physical_output_enabled: boolean;
   };
+  dual_spray?: DualSprayStatus;
   vision: VisionState;
-  esp32: ESP32State;
+  esp32: ArduinoState;
+  arduino?: ArduinoState;
   safety: {
     estop_latched: boolean;
     estop_reason: string | null;
     max_motor_speed: number;
     pump_max_duration_sec: number;
+    allow_move_while_spraying?: boolean;
   };
-  camera: {
-    healthy: boolean;
-    simulation: boolean;
-    fps: number;
-    frame_age_ms: number | null;
-    resolution: string;
-    last_error: string | null;
-  };
+  camera: DualCamerasStatus;
+  cameras?: DualCamerasStatus;
+  dual_detection?: DualDetectionStatus;
   route: {
     running: boolean;
     paused: boolean;

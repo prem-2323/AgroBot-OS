@@ -128,37 +128,55 @@ class DiseaseDetector:
             "reason": None if confident else "Below the configured confidence threshold",
         }
 
-    def inspect_bgr_frame(self, frame: np.ndarray, save_capture: bool = True, notes: str = "") -> Dict[str, Any]:
+    def inspect_bgr_frame(
+        self,
+        frame: np.ndarray,
+        save_capture: bool = True,
+        notes: str = "",
+        camera_side: str = "left",
+        source: str = "camera",
+        log_to_db: bool = True,
+    ) -> Dict[str, Any]:
         tensor = self._preprocess_bgr(frame)
         result = self._run_tensor(tensor)
 
         image_rel_path: Optional[str] = None
         if save_capture:
             ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-            filename = f"leaf_{ts}.jpg"
+            filename = f"leaf_{camera_side}_{ts}.jpg"
             out_path = settings.captures_dir / filename
             cv2.imwrite(str(out_path), frame)
             image_rel_path = f"/captures/{filename}"
 
-        inspection_id = self._db.add_inspection(
-            status=result.get("status", "unknown"),
-            condition=result.get("condition"),
-            confidence=result.get("confidence"),
-            maize_leaf_score=result.get("maize_leaf_score"),
-            image_path=image_rel_path,
-            notes=notes,
-            latency_ms=result.get("latency_ms"), source="camera",
-            simulation=settings.simulation_mode,
-        )
+        inspection_id: Optional[int] = None
+        if log_to_db:
+            inspection_id = self._db.add_inspection(
+                status=result.get("status", "unknown"),
+                condition=result.get("condition"),
+                confidence=result.get("confidence"),
+                maize_leaf_score=result.get("maize_leaf_score"),
+                image_path=image_rel_path,
+                notes=notes,
+                latency_ms=result.get("latency_ms"),
+                source=source,
+                simulation=settings.simulation_mode,
+                camera_side=camera_side,
+            )
         result["inspection_id"] = inspection_id
         result["image_path"] = image_rel_path
         result["timestamp"] = datetime.now(timezone.utc).isoformat()
         result["simulation"] = settings.simulation_mode
-        result["source"] = "camera"
+        result["source"] = source
+        result["camera_side"] = camera_side
         self.last_result = result
         return result
 
-    def inspect_image_bytes(self, data: bytes, save_capture: bool = True) -> Dict[str, Any]:
+    def inspect_image_bytes(
+        self,
+        data: bytes,
+        save_capture: bool = True,
+        camera_side: str = "left",
+    ) -> Dict[str, Any]:
         with Image.open(BytesIO(data)) as img:
             tensor = self._preprocess_pil(img)
             rgb = ImageOps.exif_transpose(img).convert("RGB")
@@ -168,7 +186,7 @@ class DiseaseDetector:
         image_rel_path: Optional[str] = None
         if save_capture:
             ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-            filename = f"upload_{ts}.jpg"
+            filename = f"upload_{camera_side}_{ts}.jpg"
             cv2.imwrite(str(settings.captures_dir / filename), bgr)
             image_rel_path = f"/captures/{filename}"
 
@@ -179,13 +197,16 @@ class DiseaseDetector:
             maize_leaf_score=result.get("maize_leaf_score"),
             image_path=image_rel_path,
             notes="Uploaded image inspection",
-            latency_ms=result.get("latency_ms"), source="upload",
+            latency_ms=result.get("latency_ms"),
+            source="upload",
             simulation=settings.simulation_mode,
+            camera_side=camera_side,
         )
         result["inspection_id"] = inspection_id
         result["image_path"] = image_rel_path
         result["timestamp"] = datetime.now(timezone.utc).isoformat()
         result["simulation"] = settings.simulation_mode
         result["source"] = "upload"
+        result["camera_side"] = camera_side
         self.last_result = result
         return result

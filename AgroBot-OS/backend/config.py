@@ -15,23 +15,32 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "AgroBot OS 2.0"
+    app_name: str = "AgroBot OS 2.2"
     host: str = "0.0.0.0"
     port: int = 8000
 
     # Simulation mode: when True, never opens physical UART or energizes outputs
     simulation_mode: bool = True
 
-    # Raspberry Pi 5 GPIO UART (/dev/serial0 or /dev/ttyAMA0 on Pi 5)
-    serial_port: str = "/dev/ttyUSB0"
+    # Arduino Uno USB Serial (/dev/ttyACM0 or /dev/ttyUSB0 on Raspberry Pi 5)
+    serial_port: str = "/dev/ttyACM0"
     serial_baud: int = 115200
 
-    # USB Webcam
+    # Dual USB Webcams (Left & Right)
     camera_index: int = 0
+    left_camera_index: int = 0
+    right_camera_index: int = 1
     camera_width: int = 640
     camera_height: int = 480
     camera_fps: int = 20
     camera_stale_ms: int = 1000
+
+    # Detection stability & Dual Spray Decision Engine
+    detection_stability_frames: int = Field(2, ge=1, le=10)
+    spray_pulse_duration_sec: float = Field(2.0, ge=0.5, le=5.0)
+    spray_cooldown_sec: float = Field(4.0, ge=0.5, le=30.0)
+    auto_spray_interval_sec: float = Field(0.4, ge=0.1, le=5.0)
+    allow_move_while_spraying: bool = True
 
     # Safety & Timing
     heartbeat_interval_ms: int = 100

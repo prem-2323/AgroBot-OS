@@ -43,6 +43,8 @@ export function Settings({
       AGROBOT_SERIAL_PORT: JSON.stringify(port),
       AGROBOT_SERIAL_BAUD: baud,
       AGROBOT_CAMERA_INDEX: camera,
+      AGROBOT_LEFT_CAMERA_INDEX: cfg.left_camera_index ?? 0,
+      AGROBOT_RIGHT_CAMERA_INDEX: cfg.right_camera_index ?? 1,
       AGROBOT_CAMERA_WIDTH: cfg.camera_width,
       AGROBOT_CAMERA_HEIGHT: cfg.camera_height,
       AGROBOT_CAMERA_FPS: cfg.camera_fps,
@@ -50,6 +52,10 @@ export function Settings({
       AGROBOT_DEFAULT_MOTOR_SPEED: cfg.default_motor_speed,
       AGROBOT_PUMP_MAX_DURATION_SEC: cfg.pump_max_duration_sec,
       AGROBOT_CONFIDENCE_THRESHOLD: cfg.confidence_threshold,
+      AGROBOT_DETECTION_STABILITY_FRAMES: cfg.detection_stability_frames ?? 2,
+      AGROBOT_SPRAY_PULSE_DURATION_SEC: cfg.spray_pulse_duration_sec ?? 2.0,
+      AGROBOT_SPRAY_COOLDOWN_SEC: cfg.spray_cooldown_sec ?? 4.0,
+      AGROBOT_ALLOW_MOVE_WHILE_SPRAYING: cfg.allow_move_while_spraying ? "true" : "false",
       AGROBOT_VISION_MIN_CONFIDENCE: cfg.vision_min_confidence,
       AGROBOT_VISION_BASE_SPEED: cfg.vision_base_speed,
       AGROBOT_AUTH_ENABLED: target === "hardware" ? "true" : "false",
@@ -219,12 +225,27 @@ export function Settings({
                       0.05,
                     ],
                     ["vision_base_speed", "Vision base PWM (%)", 10, 60, 1],
+                    [
+                      "detection_stability_frames",
+                      "Stability frames required",
+                      1,
+                      10,
+                      1,
+                    ],
+                    [
+                      "spray_pulse_duration_sec",
+                      "Spray pulse duration (s)",
+                      0.5,
+                      5,
+                      0.5,
+                    ],
+                    ["spray_cooldown_sec", "Spray cooldown (s)", 0.5, 30, 0.5],
                   ].map(([key, label, min, max, step]) => (
                     <label className="field" key={key}>
                       {label}
                       <input
                         type="number"
-                        value={cfg[key]}
+                        value={cfg[key] ?? ""}
                         min={min}
                         max={max}
                         step={step}
@@ -235,28 +256,47 @@ export function Settings({
                     </label>
                   ))}
                 </div>
-                <Action
-                  disabled={!ready}
-                  notify={notify}
-                  success="Calibration applied"
-                  onClick={async () => {
-                    const keys = [
-                      "max_motor_speed",
-                      "default_motor_speed",
-                      "pump_max_duration_sec",
-                      "confidence_threshold",
-                      "vision_min_confidence",
-                      "vision_base_speed",
-                    ];
-                    setCfg(
-                      await api.updateSettings(
-                        Object.fromEntries(keys.map((k) => [k, cfg[k]])),
-                      ),
-                    );
-                  }}
-                >
-                  Apply calibration
-                </Action>
+                <label className="check mt">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.allow_move_while_spraying)}
+                    onChange={(e) =>
+                      setCfg((c: any) => ({
+                        ...c,
+                        allow_move_while_spraying: e.target.checked,
+                      }))
+                    }
+                  />{" "}
+                  Allow rover movement while side pumps are spraying
+                </label>
+                <div className="mt">
+                  <Action
+                    disabled={!ready}
+                    notify={notify}
+                    success="Calibration applied"
+                    onClick={async () => {
+                      const keys = [
+                        "max_motor_speed",
+                        "default_motor_speed",
+                        "pump_max_duration_sec",
+                        "confidence_threshold",
+                        "vision_min_confidence",
+                        "vision_base_speed",
+                        "detection_stability_frames",
+                        "spray_pulse_duration_sec",
+                        "spray_cooldown_sec",
+                        "allow_move_while_spraying",
+                      ];
+                      setCfg(
+                        await api.updateSettings(
+                          Object.fromEntries(keys.map((k) => [k, cfg[k]])),
+                        ),
+                      );
+                    }}
+                  >
+                    Apply calibration
+                  </Action>
+                </div>
               </Card>
               <Card
                 title="Deployment configuration"

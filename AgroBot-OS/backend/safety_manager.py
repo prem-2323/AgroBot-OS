@@ -58,6 +58,14 @@ class SafetyManager:
         with self._lock:
             return not self.estop_latched and self.pump_started_at is None
 
+    def is_simultaneous_motor_allowed(self) -> bool:
+        with self._lock:
+            if self.estop_latched:
+                return False
+            if settings.allow_move_while_spraying:
+                return True
+            return self.pump_started_at is None
+
     def clamp_speed(self, speed: int) -> int:
         limit = max(0, min(100, settings.max_motor_speed))
         return max(-limit, min(limit, int(speed)))

@@ -93,6 +93,10 @@ class Database:
                 simulation INTEGER NOT NULL, action TEXT NOT NULL, duration_sec REAL,
                 inspection_id INTEGER, notes TEXT
             )""")
+            if "camera_side" not in {row[1] for row in conn.execute("PRAGMA table_info(inspections)")}:
+                conn.execute("ALTER TABLE inspections ADD COLUMN camera_side TEXT NOT NULL DEFAULT 'left'")
+            if "side" not in {row[1] for row in conn.execute("PRAGMA table_info(spray_events)")}:
+                conn.execute("ALTER TABLE spray_events ADD COLUMN side TEXT NOT NULL DEFAULT 'both'")
             conn.commit()
 
     def add_event(self, level: str, source: str, message: str) -> None:
@@ -122,15 +126,16 @@ class Database:
         latency_ms: Optional[float] = None,
         source: str = "legacy",
         simulation: Optional[bool] = None,
+        camera_side: str = "left",
     ) -> int:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO inspections
-                (timestamp, status, condition, confidence, maize_leaf_score, image_path, notes, latency_ms, source, simulation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (timestamp, status, condition, confidence, maize_leaf_score, image_path, notes, latency_ms, source, simulation, camera_side)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (utc_now_iso(), status, condition, confidence, maize_leaf_score, image_path, notes, latency_ms, source, simulation),
+                (utc_now_iso(), status, condition, confidence, maize_leaf_score, image_path, notes, latency_ms, source, simulation, camera_side),
             )
             conn.commit()
             return int(cur.lastrowid)
@@ -157,11 +162,30 @@ class Database:
             return dict(row) if row else None
 
     def add_spray_event(self, simulation: bool, action: str, duration_sec: Optional[float] = None,
-                        inspection_id: Optional[int] = None, notes: str = "") -> None:
+                        inspection_id: Optional[int] = None, notes: str = "", side: str = "both") -> None:
         with self._lock, self._connect() as conn:
-            conn.execute("INSERT INTO spray_events (timestamp, simulation, action, duration_sec, inspection_id, notes) VALUES (?, ?, ?, ?, ?, ?)",
-                         (utc_now_iso(), simulation, action, duration_sec, inspection_id, notes))
+            conn.execute("INSERT INTO spray_events (timestamp, simulation, action, duration_sec, inspection_id, notes, side) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (utc_now_iso(), simulation, action, duration_sec, inspection_id, notes, side))
             conn.commit()
+
+    def get_side_analytics(self) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM inspections").fetchone()[0]
+            left_diseased = conn.execute(
+                "SELECT COUNT(*) FROM inspections WHERE camera_side = 'left' AND status = 'maize_leaf' AND condition IS NOT NULL AND condition != 'Healthy'"
+            ).fetchone()[0]
+            right_diseased = conn.execute(
+                "SELECT COUNT(*) FROM inspections WHERE camera_side = 'right' AND status = 'maize_leaf' AND condition IS NOT NULL AND condition != 'Healthy'"
+            ).fetchone()[0]
+            both_spray = conn.execute(
+                "SELECT COUNT(*) FROM spray_events WHERE side = 'both' AND action IN ('auto_spray_both', 'manual_spray_both')"
+            ).fetchone()[0]
+            return {
+                "total_inspections": total,
+                "left_diseased_count": left_diseased,
+                "right_diseased_count": right_diseased,
+                "both_side_detections": both_spray,
+            }
 
     def get_spray_events(self, limit: int = 100) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:

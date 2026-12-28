@@ -108,17 +108,34 @@ export function HardwareMonitoring({
       </Card>
       <div className="grid two mt">
         <Card
-          title="ESP32 communications"
+          title="Arduino Uno communications"
           action={<Wifi size={19} color="var(--accent)" />}
         >
           <div className="label-value">
             Connection<strong>{esp.connected ? "Connected" : "Offline"}</strong>
           </div>
           <div className="label-value">
-            Port<strong>{esp.port}</strong>
+            Port / Baud
+            <strong>
+              {esp.port} @ {esp.baud || 115200}
+            </strong>
           </div>
           <div className="label-value">
             Heartbeats<strong>{esp.heartbeat_count}</strong>
+          </div>
+          <div className="label-value">
+            Left / Right Pumps
+            <strong>
+              {esp.left_pump_on ? "ON" : "OFF"} /{" "}
+              {esp.right_pump_on ? "ON" : "OFF"}
+            </strong>
+          </div>
+          <div className="label-value">
+            Left / Right LEDs
+            <strong>
+              {esp.left_light_on ? "ON" : "OFF"} /{" "}
+              {esp.right_light_on ? "ON" : "OFF"}
+            </strong>
           </div>
           <div className="label-value">
             ACK round trip<strong>{fmt(esp.ack_latency_ms, " ms")}</strong>
@@ -136,20 +153,29 @@ export function HardwareMonitoring({
           {esp.last_error && <Notice danger>{esp.last_error}</Notice>}
         </Card>
         <Card
-          title="Camera and host diagnostics"
+          title="Dual-camera and host diagnostics"
           action={<Video size={19} color="var(--accent)" />}
         >
           <div className="label-value">
-            Camera
+            Left Camera (Index {state.cameras?.left?.device_index ?? 0})
             <strong>
-              {state.camera.healthy ? "Available" : "Unavailable"}
+              {state.cameras?.left?.healthy ? "Online" : "Offline"} ·{" "}
+              {state.cameras?.left?.resolution || state.camera.resolution}
             </strong>
           </div>
           <div className="label-value">
-            Resolution<strong>{state.camera.resolution}</strong>
+            Right Camera (Index {state.cameras?.right?.device_index ?? 1})
+            <strong>
+              {state.cameras?.right?.healthy ? "Online" : "Offline"} ·{" "}
+              {state.cameras?.right?.resolution || state.camera.resolution}
+            </strong>
           </div>
           <div className="label-value">
-            Frame rate<strong>{state.camera.fps} FPS</strong>
+            Frame rate (L / R)
+            <strong>
+              {state.cameras?.left?.fps ?? state.camera.fps} /{" "}
+              {state.cameras?.right?.fps ?? state.camera.fps} FPS
+            </strong>
           </div>
           <div className="label-value">
             Frame age<strong>{state.camera.frame_age_ms} ms</strong>

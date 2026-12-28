@@ -56,4 +56,24 @@ Steps have positive duration up to 30 s and routes are limited to 300 s. PWM is 
 | /api/models | GET | Evaluation and dataset manifest |
 | /api/settings | GET/POST | Runtime calibration fields |
 
+## Dual-Camera, Side Detection, Precision Spray & Arduino Uno
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| /api/cameras/status | GET | Independent Left & Right USB camera connection, FPS & resolution |
+| /api/cameras/left/stream | GET | Multipart MJPEG stream for Left camera |
+| /api/cameras/right/stream | GET | Multipart MJPEG stream for Right camera |
+| /api/cameras/left/inspect | POST | Capture & run ONNX inspection on Left camera (operator auth) |
+| /api/cameras/right/inspect | POST | Capture & run ONNX inspection on Right camera (operator auth) |
+| /api/cameras/sim-scenario | POST | Simulation-only helper to set `left`/`right` scenarios |
+| /api/detection/side-status | GET | Independent Left & Right detection state, confidence & stability frames |
+| /api/spray/left | POST | Activate Left pump & Left LED for bounded `duration_sec` (control lease) |
+| /api/spray/right | POST | Activate Right pump & Right LED for bounded `duration_sec` (control lease) |
+| /api/spray/both | POST | Activate Both pumps & Both LEDs for bounded `duration_sec` (control lease) |
+| /api/spray/stop | POST | Stop all active sprays immediately (operator auth) |
+| /api/spray/side-status | GET | Current side decision (`NONE`/`LEFT`/`RIGHT`/`BOTH`/`UNCERTAIN`), pump & cooldown state |
+| /api/spray/auto-mode | POST | Enable/disable automatic dual-camera precision spray (requires `confirmed: true`) |
+| /api/hardware/arduino | GET | Arduino Uno serial link, heartbeat, PWM, pumps, LEDs & ACK latency |
+| /api/hardware/status | GET | Combined Arduino, dual cameras, spray engine, safety & Pi host status |
+
 Inspect responses may be maize_leaf, no_maize_leaf, uncertain or error, with condition where supported, top predictions, confidence, leaf score and actual inference latency. Standard FastAPI errors provide detail with HTTP 400, 401, 409, 413, 422, 429 or 503 depending on cause. Bad uploads and stale camera frames are rejected.

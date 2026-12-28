@@ -16,17 +16,21 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from PIL import UnidentifiedImageError, Image
 
+from arduino_uno_controller import ArduinoUnoController
 from auth import auth_manager, require_operator
 from camera_manager import CameraManager
 from config import settings
 from database import Database
 from disease_detection import DiseaseDetector
+from dual_camera_manager import DualCameraManager
+from dual_detection_manager import DualDetectionManager
 from mission_manager import MissionManager
 from motor_control import MotorController
 from operator_control import lease, require_control
 from route_executor import RouteExecutor
 from safety_manager import SafetyManager
 from serial_manager import SerialManager
+from spray_decision_engine import SprayDecisionEngine
 from telemetry import collect_system_telemetry
 from vision_navigation import VisionNavigator
 
@@ -42,12 +46,14 @@ logger = logging.getLogger("agrobot")
 # ---------------------------------------------------------------------------
 db = Database(settings.db_path, simulation=settings.simulation_mode)
 
-serial_mgr: SerialManager
+serial_mgr: ArduinoUnoController
 safety_mgr: SafetyManager
 motor_ctrl: MotorController
-camera_mgr: CameraManager
+camera_mgr: DualCameraManager
 vision_nav: VisionNavigator
 disease_detector: DiseaseDetector
+dual_detector: DualDetectionManager
+spray_engine: SprayDecisionEngine
 route_executor: RouteExecutor
 mission_mgr: MissionManager
 manual_command_lock = threading.Lock()
@@ -60,13 +66,19 @@ def _on_estop_callback() -> None:
     if mission_mgr:
         mission_mgr.stop_ai_patrol()
         mission_mgr.set_vision_active(False)
+    if spray_engine:
+        spray_engine.stop_all_sprays("E-STOP latched")
+        try:
+            spray_engine.set_auto_mode(False, confirmed=True)
+        except Exception:
+            pass
 
 
 def _on_comm_fault(reason: str) -> None:
     safety_mgr.trigger_estop(reason)
 
 
-serial_mgr = SerialManager(db=db, on_comm_fault=_on_comm_fault)
+serial_mgr = ArduinoUnoController(db=db, on_comm_fault=_on_comm_fault)
 safety_mgr = SafetyManager(
     db=db,
     on_emergency_stop=_on_estop_callback,
@@ -74,9 +86,16 @@ safety_mgr = SafetyManager(
     on_motors_stop=lambda: serial_mgr.send_stop(),
 )
 motor_ctrl = MotorController(serial_mgr=serial_mgr, safety=safety_mgr)
-camera_mgr = CameraManager(db=db)
+camera_mgr = DualCameraManager(db=db)
 vision_nav = VisionNavigator()
 disease_detector = DiseaseDetector(db=db)
+dual_detector = DualDetectionManager(cameras=camera_mgr, detector=disease_detector, db=db)
+spray_engine = SprayDecisionEngine(
+    arduino=serial_mgr,
+    safety=safety_mgr,
+    detections=dual_detector,
+    db=db,
+)
 route_executor = RouteExecutor(motor=motor_ctrl, safety=safety_mgr, db=db)
 mission_mgr = MissionManager(
     db=db,
@@ -95,6 +114,7 @@ async def lifespan(_: FastAPI):
     serial_mgr.start()
     camera_mgr.start()
     mission_mgr.start()
+    spray_engine.start()
     async def supervise_operator():
         while True:
             if lease.release(expired=True):
@@ -102,18 +122,19 @@ async def lifespan(_: FastAPI):
             await asyncio.sleep(0.1)
 
     supervisor = asyncio.create_task(supervise_operator())
-    db.add_event("INFO", "system", f"AgroBot OS 2.0 started (simulation={settings.simulation_mode})")
+    db.add_event("INFO", "system", f"AgroBot OS 2.2 started (simulation={settings.simulation_mode})")
     try:
         yield
     finally:
         supervisor.cancel()
+        spray_engine.stop()
         mission_mgr.stop()
         camera_mgr.stop()
         serial_mgr.stop()
-        db.add_event("INFO", "system", "AgroBot OS 2.0 stopped")
+        db.add_event("INFO", "system", "AgroBot OS 2.2 stopped")
 
 
-app = FastAPI(title="AgroBot OS", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="AgroBot OS", version="2.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -194,25 +215,59 @@ class SettingsUpdateRequest(BaseModel):
     confidence_threshold: Optional[float] = Field(default=None, ge=0.3, le=0.99)
     vision_min_confidence: Optional[float] = Field(default=None, ge=0.1, le=0.95)
     vision_base_speed: Optional[int] = Field(default=None, ge=10, le=60)
+    detection_stability_frames: Optional[int] = Field(default=None, ge=1, le=10)
+    spray_pulse_duration_sec: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+    spray_cooldown_sec: Optional[float] = Field(default=None, ge=0.5, le=30.0)
+    allow_move_while_spraying: Optional[bool] = None
+
+
+class SideSprayRequest(BaseModel):
+    duration_sec: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+
+
+class AutoSprayModeRequest(BaseModel):
+    enabled: bool
+    confirmed: bool = False
+    pulse_duration_sec: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+    cooldown_sec: Optional[float] = Field(default=None, ge=0.5, le=30.0)
+
+
+class SimScenarioRequest(BaseModel):
+    left: Optional[str] = None
+    right: Optional[str] = None
 
 
 def build_state_snapshot() -> Dict[str, Any]:
+    arduino_st = serial_mgr.get_status()
+    spray_st = spray_engine.get_status()
+    legacy_spray = mission_mgr.get_spray_status()
+    combined_spray_active = bool(legacy_spray["active"] or spray_st["any_active"])
     return {
         "app": settings.app_name,
         "simulation_mode": settings.simulation_mode,
         "mode": mission_mgr.mode,
         "operator": lease.status(),
-        "spray": mission_mgr.get_spray_status(),
+        "spray": {
+            "active": combined_spray_active,
+            "legacy_active": legacy_spray["active"],
+            "simulation": settings.simulation_mode,
+            "physical_output_enabled": not settings.simulation_mode,
+        },
+        "dual_spray": spray_st,
         "vision_active": mission_mgr.vision_active,
         "vision": mission_mgr.last_vision_result,
-        "esp32": serial_mgr.get_status(),
+        "esp32": arduino_st,
+        "arduino": arduino_st,
         "safety": {
             "estop_latched": safety_mgr.estop_latched,
             "estop_reason": safety_mgr.estop_reason,
             "max_motor_speed": settings.max_motor_speed,
             "pump_max_duration_sec": settings.pump_max_duration_sec,
+            "allow_move_while_spraying": settings.allow_move_while_spraying,
         },
         "camera": camera_mgr.get_status(),
+        "cameras": camera_mgr.get_status(),
+        "dual_detection": dual_detector.get_all_status(),
         "route": route_executor.get_status(),
         "ai": {
             "model_loaded": disease_detector.model_loaded,
@@ -235,14 +290,17 @@ def login(req: LoginRequest):
 
 def stop_on_operator_loss() -> None:
     if (not settings.simulation_mode or safety_mgr.manual_active or route_executor.running or mission_mgr.vision_active
-            or mission_mgr.ai_patrol.get("running") or mission_mgr.get_spray_status()["active"]):
+            or mission_mgr.ai_patrol.get("running") or mission_mgr.get_spray_status()["active"]
+            or spray_engine.get_status()["any_active"]):
         safety_mgr.trigger_estop("Operator connection lost")
 
 
 def ensure_actuators_ready() -> None:
     if not settings.simulation_mode and not serial_mgr.get_status()["connected"]:
-        raise HTTPException(503, "ESP32 is unavailable")
-    if mission_mgr.get_spray_status()["active"]:
+        raise HTTPException(503, "Arduino Uno is unavailable")
+    if mission_mgr.get_spray_status()["active"] or (
+        spray_engine.get_status()["any_active"] and not settings.allow_move_while_spraying
+    ):
         raise HTTPException(409, "Stop water spraying before moving")
 
 
@@ -296,10 +354,12 @@ def move_motor(req: MotorMoveRequest, x_agrobot_client: Optional[str] = Header(N
 def dispatch_manual_move(req: MotorMoveRequest):
     if not safety_mgr.is_movement_allowed():
         raise HTTPException(status_code=409, detail="Movement blocked: E-STOP is latched")
-    if mission_mgr.mode != "manual" or mission_mgr.get_spray_status()["active"]:
+    if mission_mgr.mode != "manual" or mission_mgr.get_spray_status()["active"] or (
+        spray_engine.get_status()["any_active"] and not settings.allow_move_while_spraying
+    ):
         raise HTTPException(status_code=409, detail="Select manual mode and stop spraying before driving")
     if not settings.simulation_mode and not serial_mgr.get_status()["connected"]:
-        raise HTTPException(503, "ESP32 is unavailable")
+        raise HTTPException(503, "Arduino Uno is unavailable")
 
     if req.left is not None and req.right is not None:
         l, r = motor_ctrl.move_differential(req.left, req.right, is_manual=True)
@@ -563,6 +623,133 @@ def reports_summary():
     return {
         "disease_stats": db.get_disease_stats(),
         **db.get_totals(),
+        **db.get_side_analytics(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Dual-Camera, Dual-Detection, Side Spray & Arduino Hardware Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/cameras/status")
+def dual_cameras_status():
+    return camera_mgr.get_status()
+
+
+@app.get("/api/cameras/left/stream")
+def left_camera_stream():
+    return StreamingResponse(
+        camera_mgr.mjpeg_generator("left"),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.get("/api/cameras/right/stream")
+def right_camera_stream():
+    return StreamingResponse(
+        camera_mgr.mjpeg_generator("right"),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.post("/api/cameras/left/inspect", dependencies=[Depends(require_operator)])
+def inspect_left_camera():
+    st = dual_detector.inspect_side("left", save_capture=True, notes="Manual LEFT camera inspection")
+    if not st["camera_healthy"]:
+        raise HTTPException(status_code=503, detail=st.get("reason") or "Left camera offline")
+    return st
+
+
+@app.post("/api/cameras/right/inspect", dependencies=[Depends(require_operator)])
+def inspect_right_camera():
+    st = dual_detector.inspect_side("right", save_capture=True, notes="Manual RIGHT camera inspection")
+    if not st["camera_healthy"]:
+        raise HTTPException(status_code=503, detail=st.get("reason") or "Right camera offline")
+    return st
+
+
+@app.post("/api/cameras/sim-scenario", dependencies=[Depends(require_operator)])
+def set_camera_sim_scenario(req: SimScenarioRequest):
+    if not settings.simulation_mode:
+        raise HTTPException(status_code=400, detail="Simulation scenarios are only available in simulation mode")
+    if req.left is not None:
+        camera_mgr.set_sim_scene(req.left, side="left")
+    if req.right is not None:
+        camera_mgr.set_sim_scene(req.right, side="right")
+    return camera_mgr.get_status()
+
+
+@app.get("/api/detection/side-status")
+def detection_side_status():
+    return dual_detector.get_all_status()
+
+
+@app.post("/api/spray/left", dependencies=[Depends(require_control)])
+def spray_left_pump(req: SideSprayRequest = SideSprayRequest()):
+    try:
+        return spray_engine.manual_spray("left", req.duration_sec)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/spray/right", dependencies=[Depends(require_control)])
+def spray_right_pump(req: SideSprayRequest = SideSprayRequest()):
+    try:
+        return spray_engine.manual_spray("right", req.duration_sec)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/spray/both", dependencies=[Depends(require_control)])
+def spray_both_pumps(req: SideSprayRequest = SideSprayRequest()):
+    try:
+        return spray_engine.manual_spray("both", req.duration_sec)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/spray/stop", dependencies=[Depends(require_operator)])
+def spray_stop_all():
+    if mission_mgr.get_spray_status()["active"]:
+        mission_mgr.set_pump(False)
+    return spray_engine.stop_all_sprays("Operator spray stop")
+
+
+@app.get("/api/spray/side-status")
+def spray_side_status():
+    return spray_engine.get_status()
+
+
+@app.post("/api/spray/auto-mode", dependencies=[Depends(require_control)])
+def set_spray_auto_mode(req: AutoSprayModeRequest):
+    try:
+        spray_engine.configure(req.pulse_duration_sec, req.cooldown_sec)
+        return spray_engine.set_auto_mode(req.enabled, confirmed=req.confirmed)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/api/hardware/arduino")
+def hardware_arduino_status():
+    return serial_mgr.get_status()
+
+
+@app.get("/api/hardware/status")
+def hardware_full_status():
+    return {
+        "simulation_mode": settings.simulation_mode,
+        "arduino": serial_mgr.get_status(),
+        "cameras": camera_mgr.get_status(),
+        "spray": spray_engine.get_status(),
+        "safety": {
+            "estop_latched": safety_mgr.estop_latched,
+            "estop_reason": safety_mgr.estop_reason,
+            "max_motor_speed": settings.max_motor_speed,
+            "pump_max_duration_sec": settings.pump_max_duration_sec,
+            "allow_move_while_spraying": settings.allow_move_while_spraying,
+        },
+        "raspberry_pi": collect_system_telemetry(),
     }
 
 
@@ -620,6 +807,8 @@ def get_settings():
         "serial_port": settings.serial_port,
         "serial_baud": settings.serial_baud,
         "camera_index": settings.camera_index,
+        "left_camera_index": settings.left_camera_index,
+        "right_camera_index": settings.right_camera_index,
         "max_motor_speed": settings.max_motor_speed,
         "default_motor_speed": settings.default_motor_speed,
         "pump_max_duration_sec": settings.pump_max_duration_sec,
@@ -629,6 +818,10 @@ def get_settings():
         "vision_base_speed": vision_nav.base_speed,
         "auth_enabled": settings.requires_auth,
         "confidence_threshold": settings.confidence_threshold,
+        "detection_stability_frames": settings.detection_stability_frames,
+        "spray_pulse_duration_sec": settings.spray_pulse_duration_sec,
+        "spray_cooldown_sec": settings.spray_cooldown_sec,
+        "allow_move_while_spraying": settings.allow_move_while_spraying,
         "camera_width": settings.camera_width,
         "camera_height": settings.camera_height,
         "camera_fps": settings.camera_fps,
@@ -650,6 +843,16 @@ def update_settings(req: SettingsUpdateRequest):
         vision_nav.min_confidence = req.vision_min_confidence
     if req.vision_base_speed is not None:
         vision_nav.base_speed = req.vision_base_speed
+    if req.detection_stability_frames is not None:
+        settings.detection_stability_frames = req.detection_stability_frames
+    if req.spray_pulse_duration_sec is not None:
+        settings.spray_pulse_duration_sec = req.spray_pulse_duration_sec
+        spray_engine.configure(pulse_duration_sec=req.spray_pulse_duration_sec)
+    if req.spray_cooldown_sec is not None:
+        settings.spray_cooldown_sec = req.spray_cooldown_sec
+        spray_engine.configure(cooldown_sec=req.spray_cooldown_sec)
+    if req.allow_move_while_spraying is not None:
+        settings.allow_move_while_spraying = req.allow_move_while_spraying
     db.add_event("INFO", "settings", "Updated runtime safety/calibration settings")
     return get_settings()
 

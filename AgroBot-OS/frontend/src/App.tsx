@@ -208,7 +208,9 @@ function App() {
         <Dashboard
           state={state}
           connected={connected}
+          ready={ready}
           history={history}
+          notify={notify}
           onNavigate={navigate}
         />
       )}

@@ -30,9 +30,11 @@ export function SmartSpraying({
     [moveTime, setMoveTime] = useState(2),
     [cycles, setCycles] = useState(5),
     [auto, setAuto] = useState(false),
-    [confirmed, setConfirmed] = useState(false);
+    [confirmed, setConfirmed] = useState(false),
+    [dualAutoConfirm, setDualAutoConfirm] = useState(false);
   const events = useData(api.getSprayHistory, 1500),
-    patrol = state.ai_patrol;
+    patrol = state.ai_patrol,
+    dualSpray = state.dual_spray;
   const blocked = !ready || state.safety.estop_latched;
   return (
     <>
@@ -114,11 +116,95 @@ export function SmartSpraying({
               notify={notify}
               onClick={async () => {
                 if (patrol.running) await api.stopAiPatrol();
-                await api.setPump(false);
+                await api.sprayStop();
               }}
             >
               <Square size={15} /> Stop spray
             </Action>
+          </div>
+          <div
+            style={{
+              marginTop: 14,
+              paddingTop: 12,
+              borderTop: "1px solid var(--border)",
+            }}
+          >
+            <div className="label-value">
+              Dual-camera decision
+              <Badge tone={dualSpray?.decision === "NONE" ? "neutral" : "warn"}>
+                {dualSpray?.decision || "NONE"}
+              </Badge>
+            </div>
+            <div className="inline-actions mt">
+              <Action
+                variant="secondary"
+                disabled={blocked || Boolean(dualSpray?.left.active)}
+                notify={notify}
+                onClick={() => api.sprayLeft(duration)}
+                success="Left pump activated"
+              >
+                <Droplets size={14} /> Left Pump
+              </Action>
+              <Action
+                variant="secondary"
+                disabled={blocked || Boolean(dualSpray?.right.active)}
+                notify={notify}
+                onClick={() => api.sprayRight(duration)}
+                success="Right pump activated"
+              >
+                <Droplets size={14} /> Right Pump
+              </Action>
+              <Action
+                variant="secondary"
+                disabled={blocked || Boolean(dualSpray?.any_active)}
+                notify={notify}
+                onClick={() => api.sprayBoth(duration)}
+                success="Both pumps activated"
+              >
+                <Droplets size={14} /> Both Pumps
+              </Action>
+            </div>
+            {!dualSpray?.auto_mode_enabled ? (
+              <div className="mt">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={dualAutoConfirm}
+                    onChange={(e) => setDualAutoConfirm(e.target.checked)}
+                  />{" "}
+                  Confirm automatic dual-camera precision spraying
+                </label>
+                <div className="inline-actions mt">
+                  <Action
+                    disabled={blocked || !dualAutoConfirm}
+                    notify={notify}
+                    onClick={() =>
+                      api.setSprayAutoMode({
+                        enabled: true,
+                        confirmed: dualAutoConfirm,
+                        pulse_duration_sec: duration,
+                      })
+                    }
+                    success="Dual-camera auto spray enabled"
+                  >
+                    <Play size={14} /> Enable auto side-spray
+                  </Action>
+                </div>
+              </div>
+            ) : (
+              <div className="inline-actions mt">
+                <Action
+                  variant="danger"
+                  notify={notify}
+                  onClick={() =>
+                    api.setSprayAutoMode({ enabled: false, confirmed: true })
+                  }
+                  success="Dual-camera auto spray disabled"
+                >
+                  <Square size={14} /> Disable auto side-spray
+                </Action>
+              </div>
+            )}
           </div>
         </Card>
         <Card
@@ -309,6 +395,7 @@ export function SmartSpraying({
               <thead>
                 <tr>
                   <th>Time</th>
+                  <th>Side</th>
                   <th>Action</th>
                   <th>Environment</th>
                   <th>Requested duration</th>
@@ -319,6 +406,7 @@ export function SmartSpraying({
                 {events.data.events.map((e) => (
                   <tr key={e.id}>
                     <td>{date(e.timestamp)}</td>
+                    <td>{human(e.side || "both")}</td>
                     <td>{human(e.action)}</td>
                     <td>{e.simulation ? "Simulation" : "Hardware command"}</td>
                     <td>

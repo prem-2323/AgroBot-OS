@@ -135,6 +135,9 @@ export const api = {
       }[];
       total_inspections: number;
       total_missions: number;
+      left_diseased_count?: number;
+      right_diseased_count?: number;
+      both_side_detections?: number;
     }>("/api/reports/summary"),
   getAnalytics: (query = "") =>
     request<{ inspections: InspectionRecord[]; missions: MissionRecord[] }>(
@@ -150,8 +153,31 @@ export const api = {
         duration_sec: number | null;
         inspection_id: number | null;
         notes: string;
+        side?: string;
       }[];
     }>("/api/spray/history"),
+  getCamerasStatus: () => request<any>("/api/cameras/status"),
+  inspectLeftCamera: () => post<any>("/api/cameras/left/inspect"),
+  inspectRightCamera: () => post<any>("/api/cameras/right/inspect"),
+  setCameraSimScenario: (payload: { left?: string; right?: string }) =>
+    post("/api/cameras/sim-scenario", payload),
+  getSideDetectionStatus: () => request<any>("/api/detection/side-status"),
+  sprayLeft: (duration_sec?: number) =>
+    post("/api/spray/left", duration_sec ? { duration_sec } : {}),
+  sprayRight: (duration_sec?: number) =>
+    post("/api/spray/right", duration_sec ? { duration_sec } : {}),
+  sprayBoth: (duration_sec?: number) =>
+    post("/api/spray/both", duration_sec ? { duration_sec } : {}),
+  sprayStop: () => post("/api/spray/stop"),
+  getSpraySideStatus: () => request<any>("/api/spray/side-status"),
+  setSprayAutoMode: (payload: {
+    enabled: boolean;
+    confirmed: boolean;
+    pulse_duration_sec?: number;
+    cooldown_sec?: number;
+  }) => post("/api/spray/auto-mode", payload),
+  getArduinoStatus: () => request<any>("/api/hardware/arduino"),
+  getHardwareStatus: () => request<any>("/api/hardware/status"),
   getModels: () => request<any>("/api/models"),
   getSettings: () => request<any>("/api/settings"),
   updateSettings: (payload: Record<string, unknown>) =>
