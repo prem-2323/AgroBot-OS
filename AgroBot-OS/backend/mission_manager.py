@@ -102,17 +102,21 @@ class MissionManager:
         with self._lock:
             self.mode = m
 
-        if m == "ai":
-            self._camera.set_sim_scene("leaf")
-        else:
-            self._camera.set_sim_scene("rows")
+        if settings.simulation_mode:
+            if m == "ai":
+                self._camera.set_sim_scene("leaf")
+            else:
+                self._camera.set_sim_scene("rows")
 
         self._db.add_event("INFO", "mission", f"Switched operating mode to '{m}'")
         return m
 
     def set_vision_active(self, active: bool) -> bool:
-        if active and not self._safety.is_movement_allowed():
-            raise RuntimeError("Cannot start vision navigation while E-STOP is latched")
+        if active and not self._safety.is_motor_allowed():
+            raise RuntimeError("Cannot start vision navigation while E-STOP or spray interlock is active")
+        if active:
+            self.stop_ai_patrol()
+            self._route_exec.stop_route()
         with self._lock:
             self.vision_active = active
         if active:
@@ -132,11 +136,15 @@ class MissionManager:
                 raise RuntimeError("A spray cycle is already active")
             if self._pump_active == on:
                 return on
+            if not settings.simulation_mode:
+                if on:
+                    if not self._serial.send_command_verified("PUMP:1", timeout=0.6):
+                        raise RuntimeError("Arduino Uno did not acknowledge PUMP:1")
+                else:
+                    self._serial.send_pump(False)
             self._pump_active = on
             self._pump_generation += 1
             self._safety.mark_pump_state(on)
-            if not settings.simulation_mode:
-                self._serial.send_pump(on)
             self._db.add_spray_event(settings.simulation_mode, "requested_on" if on else "requested_off")
             self._db.add_event("INFO", "relay", f"{'Simulated spray' if settings.simulation_mode else 'Pump command'} {'ON' if on else 'OFF'}")
         return on
@@ -167,7 +175,13 @@ class MissionManager:
                 "duration_sec": dur}
 
     def set_light(self, on: bool) -> bool:
-        self._serial.send_light(on)
+        if on and not self._safety.is_movement_allowed():
+            raise RuntimeError("LED lights blocked while E-STOP is latched")
+        if settings.simulation_mode:
+            self._serial.send_light(on)
+        else:
+            if not self._serial.send_command_verified(f"LIGHT:{1 if on else 0}", timeout=0.6):
+                raise RuntimeError("Arduino Uno did not acknowledge light command")
         self._db.add_event("INFO", "relay", f"LED lights turned {'ON' if on else 'OFF'}")
         return on
 
@@ -394,7 +408,7 @@ class MissionManager:
                         "reason": res.reason,
                     }
                 if vis_on:
-                    if not self._safety.is_movement_allowed() or not res.valid:
+                    if not self._safety.is_motor_allowed() or not res.valid:
                         self._motor.stop()
                     else:
                         self._motor.move_differential(res.left_speed, res.right_speed, is_manual=False)

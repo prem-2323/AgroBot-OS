@@ -66,7 +66,8 @@ export function ManualDrive({
     ready &&
     !state.safety.estop_latched &&
     state.mode === "manual" &&
-    !state.spray.active;
+    (state.simulation_mode || state.esp32.connected) &&
+    (!state.spray.active || Boolean(state.safety.allow_move_while_spraying));
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const stop = useCallback(() => {

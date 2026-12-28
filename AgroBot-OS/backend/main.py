@@ -96,6 +96,7 @@ spray_engine = SprayDecisionEngine(
     detections=dual_detector,
     db=db,
 )
+safety_mgr.set_dual_pump_active_fn(lambda: spray_engine.get_status()["any_active"])
 route_executor = RouteExecutor(motor=motor_ctrl, safety=safety_mgr, db=db)
 mission_mgr = MissionManager(
     db=db,
@@ -298,9 +299,9 @@ def stop_on_operator_loss() -> None:
 def ensure_actuators_ready() -> None:
     if not settings.simulation_mode and not serial_mgr.get_status()["connected"]:
         raise HTTPException(503, "Arduino Uno is unavailable")
-    if mission_mgr.get_spray_status()["active"] or (
-        spray_engine.get_status()["any_active"] and not settings.allow_move_while_spraying
-    ):
+    if not safety_mgr.is_motor_allowed():
+        if safety_mgr.estop_latched:
+            raise HTTPException(409, "Movement blocked: E-STOP is latched")
         raise HTTPException(409, "Stop water spraying before moving")
 
 
@@ -354,9 +355,9 @@ def move_motor(req: MotorMoveRequest, x_agrobot_client: Optional[str] = Header(N
 def dispatch_manual_move(req: MotorMoveRequest):
     if not safety_mgr.is_movement_allowed():
         raise HTTPException(status_code=409, detail="Movement blocked: E-STOP is latched")
-    if mission_mgr.mode != "manual" or mission_mgr.get_spray_status()["active"] or (
-        spray_engine.get_status()["any_active"] and not settings.allow_move_while_spraying
-    ):
+    if mission_mgr.mode != "manual" or route_executor.running or mission_mgr.vision_active or mission_mgr.ai_patrol.get("running"):
+        raise HTTPException(409, detail="Select manual mode and stop active missions before driving")
+    if not safety_mgr.is_motor_allowed():
         raise HTTPException(status_code=409, detail="Select manual mode and stop spraying before driving")
     if not settings.simulation_mode and not serial_mgr.get_status()["connected"]:
         raise HTTPException(503, "Arduino Uno is unavailable")
@@ -404,8 +405,11 @@ def control_pump(req: RelayRequest):
 
 @app.post("/api/relay/light", dependencies=[Depends(require_control)])
 def control_light(req: RelayRequest):
-    state = mission_mgr.set_light(req.on)
-    return {"light_on": state}
+    try:
+        state = mission_mgr.set_light(req.on)
+        return {"light_on": state}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/estop")

@@ -391,3 +391,258 @@ def test_audit_fresh_frame_gate_camera_drop_shutoff_and_mode_conflicts(tmp_db, m
         client.post("/api/spray/auto-mode", json={"enabled": False, "confirmed": True}, headers=headers).raise_for_status()
         client.post("/api/control/release", headers=headers)
 
+
+def test_phase2_3_parser_light_interlock_nonextendable_timer_and_err_handling(tmp_db, monkeypatch):
+    from arduino_uno_controller import ArduinoRejectedError, MalformedResponseError
+
+    ctrl = ArduinoUnoController(tmp_db)
+    ctrl._handle_simulated_command("ESTOP")
+    # 1. RESET_ESTOP without HEARTBEAT rejected
+    ctrl._handle_simulated_command("RESET_ESTOP")
+    assert ctrl.get_status()["last_ack"] == "ERR:NO_HEARTBEAT"
+    assert ctrl.get_status()["estop_latched"] is True
+
+    # 2. LED blocked while ESTOP latched
+    ctrl._handle_simulated_command("LIGHT_LEFT:1")
+    assert ctrl.get_status()["last_ack"] == "ERR:LIGHT_BLOCKED"
+    assert ctrl.get_status()["left_light_on"] is False
+
+    # 3. HEARTBEAT then RESET_ESTOP succeeds
+    ctrl._handle_simulated_command("HEARTBEAT")
+    ctrl._handle_simulated_command("RESET_ESTOP")
+    assert ctrl.get_status()["estop_latched"] is False
+
+    # 4. Malformed MOVE commands rejected (no partial atoi)
+    for bad_move in ("MOVE:30abc:20", "MOVE:10:20:30", "MOVE::", "MOVE:101:0", "MOVE:bad"):
+        ctrl._handle_simulated_command(bad_move)
+        assert ctrl.get_status()["last_ack"] == "ERR:BAD_MOVE"
+        assert ctrl.get_status()["left_speed"] == 0 and ctrl.get_status()["right_speed"] == 0
+
+    ctrl._handle_simulated_command("NO_SUCH_CMD")
+    assert ctrl.get_status()["last_ack"] == "ERR:UNKNOWN_CMD"
+
+    # 5. Non-extendable pump timer on repeated PUMP_LEFT:1
+    ctrl._handle_simulated_command("PUMP_LEFT:1")
+    first_start = ctrl._sim_left_pump_at
+    assert first_start is not None
+    time.sleep(0.05)
+    ctrl._handle_simulated_command("PUMP_LEFT:1")
+    assert ctrl._sim_left_pump_at == first_start
+    ctrl._sim_left_pump_at = time.monotonic() - 5.1
+    ctrl._sim_tick()
+    assert ctrl.get_status()["left_pump_on"] is False
+
+    # 6. Hardware mode: ERR: response must NOT drop USB serial connection
+    class FakeErrSerial:
+        def __init__(self):
+            self.is_open = True
+            self.lines = deque([b"ERR:BAD_MOVE\n", b"STATUS:CORRUPT\n"])
+
+        def write(self, data):
+            pass
+
+        def readline(self):
+            return self.lines.popleft() if self.lines else b""
+
+        def close(self):
+            self.is_open = False
+
+    monkeypatch.setattr(settings, "simulation_mode", False)
+    try:
+        ctrl._serial = FakeErrSerial()
+        with ctrl._lock:
+            ctrl.status.connected = True
+            ctrl.status.estop_latched = False
+            ctrl.status.comm_timed_out = False
+        with ctrl._pending:
+            ctrl._blocked = False
+        ok = ctrl._handle_hardware_command("MOVE:bad:cmd", ctrl._estop_generation)
+        assert ok is False
+        assert ctrl.get_status()["connected"] is True  # Link stays open!
+        assert ctrl.get_status()["last_error"] == "ERR:BAD_MOVE"
+
+        # Malformed STATUS payload DOES trigger _report_fault & disconnect
+        with pytest.raises(MalformedResponseError):
+            with ctrl._lock:
+                ctrl._parse_and_apply_status_locked("STATUS:CORRUPT")
+    finally:
+        monkeypatch.setattr(settings, "simulation_mode", True)
+        ctrl._serial = None
+
+
+def test_phase9_complete_scenarios_a_through_j(tmp_db, monkeypatch):
+    """Verify scenarios A-J end-to-end with episode duplicate prevention & safety policy."""
+    monkeypatch.setattr(settings, "detection_stability_frames", 2)
+    monkeypatch.setattr(settings, "spray_cooldown_sec", 0.15)
+    monkeypatch.setattr(settings, "pump_max_duration_sec", 2.0)
+    monkeypatch.setattr(settings, "confidence_threshold", 0.65)
+
+    arduino = ArduinoUnoController(tmp_db)
+    safety = SafetyManager(tmp_db)
+    cams = DualCameraManager(tmp_db)
+    detector = DiseaseDetector(tmp_db)
+    dual_det = DualDetectionManager(cams, detector, tmp_db)
+    engine = SprayDecisionEngine(arduino, safety, dual_det, tmp_db)
+    safety.set_dual_pump_active_fn(lambda: engine.get_status()["any_active"])
+
+    # Mock frames + inference outcomes deterministically across scenarios A-G
+    import numpy as np
+    f1 = np.full((240, 320, 3), 50, dtype=np.uint8)
+    seq_counter = {"left": 0, "right": 0}
+    desired_raw = {
+        "left": {"status": "maize_leaf", "condition": "Healthy", "confidence": 0.95, "latency_ms": 5.0},
+        "right": {"status": "maize_leaf", "condition": "Healthy", "confidence": 0.95, "latency_ms": 5.0},
+    }
+
+    def push_fresh_frames(left_online=True, right_online=True):
+        for side, online in (("left", left_online), ("right", right_online)):
+            ch = cams.get_channel(side)
+            with ch._lock:
+                if online:
+                    seq_counter[side] += 1
+                    ch._latest_frame = f1
+                    ch._last_frame_at = time.monotonic()
+                    ch._frame_seq = seq_counter[side]
+                    ch._healthy = True
+                else:
+                    ch._latest_frame = None
+                    ch._healthy = False
+
+    def fake_inspect(frame, save_capture=False, notes="", camera_side="left", source="camera", log_to_db=False, update_last_result=False):
+        r = dict(desired_raw[camera_side])
+        r["camera_side"] = camera_side
+        r["inspection_id"] = seq_counter[camera_side]
+        return r
+
+    monkeypatch.setattr(detector, "inspect_bgr_frame", fake_inspect)
+
+    arduino.start()
+    try:
+        arduino.send_reset_estop()
+        time.sleep(0.1)
+        engine.configure(pulse_duration_sec=0.5, cooldown_sec=0.15)
+        engine.set_auto_mode(True, confirmed=True)
+
+        # D: Both healthy -> both pumps OFF
+        push_fresh_frames(True, True)
+        engine.step_once()
+        assert engine.get_status()["decision"] == "NONE"
+        assert engine.get_status()["left"]["active"] is False
+        assert engine.get_status()["right"]["active"] is False
+
+        # A: Left camera detects disease (2 consecutive fresh frames) -> only left pump + LED
+        desired_raw["left"] = {"status": "maize_leaf", "condition": "Common_Rust", "confidence": 0.91, "latency_ms": 5.0}
+        push_fresh_frames(True, True)
+        engine.step_once()
+        assert engine.get_status()["left"]["active"] is False  # only 1 frame so far
+        push_fresh_frames(True, True)
+        engine.step_once()
+        time.sleep(0.05)
+        st = engine.get_status()
+        assert st["decision"] == "LEFT"
+        assert st["left"]["active"] is True and st["left"]["led_on"] is True
+        assert st["right"]["active"] is False and st["right"]["led_on"] is False
+
+        # G: Disease remains continuously visible -> after pulse + cooldown, SAME episode must NOT re-spray!
+        ep_a_triggers = st["left"]["trigger_count"]
+        time.sleep(0.75)  # wait past 0.5s pulse + 0.15s cooldown
+        push_fresh_frames(True, True)
+        engine.step_once()
+        push_fresh_frames(True, True)
+        engine.step_once()
+        assert engine.get_status()["left"]["trigger_count"] == ep_a_triggers
+
+        # Clear episode (becomes healthy), then new disease episode allows spraying again
+        desired_raw["left"] = {"status": "maize_leaf", "condition": "Healthy", "confidence": 0.95, "latency_ms": 5.0}
+        push_fresh_frames(True, True)
+        engine.step_once()
+
+        # B: Right camera detects disease -> only right pump + LED
+        desired_raw["right"] = {"status": "maize_leaf", "condition": "Leaf_Blight", "confidence": 0.89, "latency_ms": 5.0}
+        push_fresh_frames(True, True)
+        engine.step_once()
+        push_fresh_frames(True, True)
+        engine.step_once()
+        st = engine.get_status()
+        assert st["decision"] == "RIGHT"
+        assert st["right"]["active"] is True and st["right"]["led_on"] is True
+        assert st["left"]["active"] is False
+
+        # Reset & C: Both cameras detect disease -> both pumps ON
+        time.sleep(0.75)
+        engine.step_once()  # stops expired right pump and starts 0.15s cooldown
+        desired_raw["right"] = {"status": "maize_leaf", "condition": "Healthy", "confidence": 0.95, "latency_ms": 5.0}
+        push_fresh_frames(True, True)
+        engine.step_once()
+        time.sleep(0.55)  # allow minimum clamped cooldown (0.5s) to expire before next disease episode
+
+        desired_raw["left"] = {"status": "maize_leaf", "condition": "Common_Rust", "confidence": 0.92, "latency_ms": 5.0}
+        desired_raw["right"] = {"status": "maize_leaf", "condition": "Leaf_Spot", "confidence": 0.90, "latency_ms": 5.0}
+        push_fresh_frames(True, True)
+        engine.step_once()
+        push_fresh_frames(True, True)
+        engine.step_once()
+        st = engine.get_status()
+        assert st["decision"] == "BOTH"
+        assert st["left"]["active"] is True and st["right"]["active"] is True
+
+        # J: Simultaneous movement allowed when allow_move_while_spraying=True, blocked when False
+        monkeypatch.setattr(settings, "allow_move_while_spraying", True)
+        assert safety.is_motor_allowed() is True
+        monkeypatch.setattr(settings, "allow_move_while_spraying", False)
+        assert safety.is_motor_allowed() is False
+        monkeypatch.setattr(settings, "allow_move_while_spraying", True)
+
+        # I: E-stop activated during movement & spraying -> all outputs switch OFF
+        safety.trigger_estop("Scenario I E-stop")
+        engine.step_once()
+        arduino.send_estop()
+        time.sleep(0.05)
+        st = engine.get_status()
+        ard = arduino.get_status()
+        assert st["left"]["active"] is False and st["right"]["active"] is False
+        assert ard["estop_latched"] is True
+        assert ard["left_speed"] == 0 and ard["right_speed"] == 0
+
+        # Re-arm, wait for post-E-stop cooldown (0.5s), and test E (Left offline, Right diseased) & F (Uncertain)
+        safety.reset_estop(safety.estop_generation)
+        arduino.send_reset_estop()
+        time.sleep(0.55)
+        engine.set_auto_mode(True, confirmed=True)
+        desired_raw["right"] = {"status": "maize_leaf", "condition": "Healthy", "confidence": 0.95, "latency_ms": 5.0}
+        push_fresh_frames(False, True)
+        engine.step_once()
+
+        desired_raw["right"] = {"status": "maize_leaf", "condition": "Leaf_Blight", "confidence": 0.90, "latency_ms": 5.0}
+        push_fresh_frames(False, True)
+        engine.step_once()
+        push_fresh_frames(False, True)
+        engine.step_once()
+        st = engine.get_status()
+        assert st["decision"] == "RIGHT"
+        assert st["left"]["active"] is False
+        assert st["right"]["active"] is True
+
+        # F: Confidence below threshold -> uncertain -> no spray
+        time.sleep(0.75)
+        engine.step_once()
+        desired_raw["right"] = {"status": "uncertain", "condition": None, "confidence": 0.42, "latency_ms": 5.0}
+        push_fresh_frames(True, True)
+        desired_raw["left"] = {"status": "uncertain", "condition": None, "confidence": 0.40, "latency_ms": 5.0}
+        engine.step_once()
+        st = engine.get_status()
+        assert st["decision"] == "UNCERTAIN"
+        assert st["left"]["active"] is False and st["right"]["active"] is False
+
+        # H: USB communication lost -> all physical actuators switch OFF
+        arduino._report_fault("Scenario H USB disconnect")
+        engine.step_once()
+        ard = arduino.get_status()
+        assert ard["connected"] is False
+        assert ard["left_speed"] == 0 and ard["right_speed"] == 0
+        assert ard["left_pump_on"] is False and ard["right_pump_on"] is False
+    finally:
+        engine.stop()
+        arduino.stop()
+
+

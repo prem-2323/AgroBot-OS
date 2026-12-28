@@ -27,6 +27,10 @@ class SafetyManager:
         self.last_manual_cmd_at: float = 0.0
         self.pump_started_at: Optional[float] = None
         self.manual_active: bool = False
+        self._dual_pump_active_fn: Optional[Callable[[], bool]] = None
+
+    def set_dual_pump_active_fn(self, fn: Callable[[], bool]) -> None:
+        self._dual_pump_active_fn = fn
 
     def trigger_estop(self, reason: str = "Operator Emergency Stop") -> None:
         with self._lock:
@@ -54,17 +58,24 @@ class SafetyManager:
         with self._lock:
             return not self.estop_latched
 
-    def is_motor_allowed(self) -> bool:
+    def is_any_pump_active(self) -> bool:
         with self._lock:
-            return not self.estop_latched and self.pump_started_at is None
+            legacy = self.pump_started_at is not None
+        dual = bool(self._dual_pump_active_fn and self._dual_pump_active_fn())
+        return legacy or dual
 
-    def is_simultaneous_motor_allowed(self) -> bool:
+    def is_motor_allowed(self) -> bool:
         with self._lock:
             if self.estop_latched:
                 return False
-            if settings.allow_move_while_spraying:
-                return True
-            return self.pump_started_at is None
+            legacy = self.pump_started_at is not None
+        dual = bool(self._dual_pump_active_fn and self._dual_pump_active_fn())
+        if (legacy or dual) and not settings.allow_move_while_spraying:
+            return False
+        return True
+
+    def is_simultaneous_motor_allowed(self) -> bool:
+        return self.is_motor_allowed()
 
     def clamp_speed(self, speed: int) -> int:
         limit = max(0, min(100, settings.max_motor_speed))

@@ -199,12 +199,13 @@ def test_api_endpoints_and_onnx_inspection():
         assert r_stop_patrol.json()["running"] is False
 
 
-def test_v2_inference_lease_and_safety(tmp_db):
+def test_v2_inference_lease_and_safety(tmp_db, monkeypatch):
     from main import serial_mgr, safety_mgr, mission_mgr
     from operator_control import lease
     from config import BASE_DIR
 
     settings.simulation_mode = True
+    monkeypatch.setattr(settings, "allow_move_while_spraying", False)
     headers = {"X-AgroBot-Client": "qa-operator"}
     with TestClient(app) as client:
         client.post("/api/control/heartbeat", headers=headers).raise_for_status()

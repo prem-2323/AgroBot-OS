@@ -1,5 +1,13 @@
 import { useState } from "react";
-import { Droplets, Play, ShieldCheck, Square, Timer } from "lucide-react";
+import {
+  Camera,
+  Droplets,
+  Play,
+  ShieldCheck,
+  Square,
+  Timer,
+  Wifi,
+} from "lucide-react";
 import { api } from "../services/api";
 import { BotStateSnapshot } from "../types";
 import {
@@ -12,6 +20,7 @@ import {
   Metric,
   Notice,
   Notify,
+  pct,
   SectionTitle,
   useData,
 } from "../ui";
@@ -34,59 +43,167 @@ export function SmartSpraying({
     [dualAutoConfirm, setDualAutoConfirm] = useState(false);
   const events = useData(api.getSprayHistory, 1500),
     patrol = state.ai_patrol,
-    dualSpray = state.dual_spray;
-  const blocked = !ready || state.safety.estop_latched;
+    dualSpray = state.dual_spray,
+    arduino = state.arduino || state.esp32,
+    dualCam = state.cameras || state.camera,
+    dualDet = state.dual_detection;
+  const blocked =
+    !ready ||
+    state.safety.estop_latched ||
+    (!state.simulation_mode && !arduino.connected);
+  const bothPumpsOn = Boolean(arduino.left_pump_on && arduino.right_pump_on);
+  const anyPumpOn = Boolean(
+    arduino.left_pump_on || arduino.right_pump_on || state.spray.legacy_active,
+  );
   return (
     <>
       <SectionTitle
         title="Smart Spraying"
-        description="Supervised water-only demonstration with independent activation limits and patrol controls."
+        description="Dual-camera AI precision spraying, independent left/right pumps, cooldowns and patrol controls."
         actions={
           <Badge tone={state.simulation_mode ? "warn" : "good"}>
             {state.simulation_mode
-              ? "Simulation · physical relay disabled"
-              : "Hardware mode"}
+              ? "Simulation · physical pumps disabled"
+              : "Hardware mode · Arduino Uno"}
           </Badge>
         }
       />
       <Notice>
         Water demo only. A prediction is not a pesticide prescription. Automatic
-        spraying requires explicit confirmation. Requested commands are logged
-        separately from physical delivery.
+        spraying requires explicit confirmation and clears each detection
+        episode before repeating.
       </Notice>
-      <div className="grid three">
+      {arduino.last_error && <Notice danger>{arduino.last_error}</Notice>}
+      <div className="grid four">
         <Metric
-          label="Spray request"
-          value={state.spray.active ? "Active" : "Idle"}
-          icon={<Droplets size={20} />}
+          label="Left Pump State"
+          value={arduino.left_pump_on ? "ON" : "OFF"}
+          icon={<Droplets size={19} />}
           detail={
-            state.simulation_mode ? "Simulated activity" : "Relay command state"
+            arduino.left_pump_on
+              ? `${dualSpray?.left.remaining_sec ?? 0}s remaining`
+              : dualSpray?.left.cooldown_remaining_sec
+                ? `Cooldown ${dualSpray.left.cooldown_remaining_sec}s`
+                : `Triggers: ${dualSpray?.left.trigger_count ?? 0}`
           }
         />
         <Metric
-          label="Maximum activation"
-          value={state.safety.pump_max_duration_sec + "s"}
-          icon={<Timer size={20} />}
-          detail="Software limit · firmware hard cap 5s"
+          label="Right Pump State"
+          value={arduino.right_pump_on ? "ON" : "OFF"}
+          icon={<Droplets size={19} />}
+          detail={
+            arduino.right_pump_on
+              ? `${dualSpray?.right.remaining_sec ?? 0}s remaining`
+              : dualSpray?.right.cooldown_remaining_sec
+                ? `Cooldown ${dualSpray.right.cooldown_remaining_sec}s`
+                : `Triggers: ${dualSpray?.right.trigger_count ?? 0}`
+          }
         />
         <Metric
-          label="Interlock"
-          value={state.safety.estop_latched ? "Latched" : "Clear"}
-          icon={<ShieldCheck size={20} />}
+          label="Auto Spray Decision"
+          value={dualSpray?.decision || "NONE"}
+          icon={<Camera size={19} />}
           detail={
-            state.esp32.connected
-              ? "Controller connection available"
-              : "Controller offline"
+            dualSpray?.auto_mode_enabled
+              ? dualSpray.decision_reason
+              : "Automatic mode disabled"
           }
+        />
+        <Metric
+          label="Arduino & Interlock"
+          value={
+            state.safety.estop_latched
+              ? "E-STOP"
+              : arduino.connected
+                ? "Ready"
+                : "Offline"
+          }
+          icon={<ShieldCheck size={19} />}
+          detail={`ACK: ${arduino.last_command_ack || arduino.last_ack || "Waiting"}`}
         />
       </div>
+
+      <Card
+        title="Dual-Camera Detection & Actuator Status"
+        subtitle="Live left/right camera health, AI results, both-pump state and Arduino feedback"
+        className="mt"
+        action={
+          <div className="inline-actions">
+            <Badge tone={bothPumpsOn ? "warn" : anyPumpOn ? "warn" : "neutral"}>
+              Both Pumps: {bothPumpsOn ? "ON" : "OFF"}
+            </Badge>
+            <Badge tone={arduino.connected ? "good" : "danger"}>
+              <Wifi size={12} /> Arduino{" "}
+              {arduino.connected ? "Connected" : "Offline"}
+            </Badge>
+          </div>
+        }
+      >
+        <div className="grid two">
+          <div className="stack">
+            <div className="label-value">
+              Left Camera
+              <Badge tone={dualCam.left?.healthy ? "good" : "danger"}>
+                {dualCam.left?.healthy ? "Online" : "Offline"}
+              </Badge>
+            </div>
+            <div className="label-value">
+              Left Disease Result
+              <strong>
+                {dualDet?.left.condition
+                  ? human(dualDet.left.condition)
+                  : human(dualDet?.left.status)}
+              </strong>
+            </div>
+            <div className="label-value">
+              Left Confidence
+              <strong>{pct(dualDet?.left.confidence)}</strong>
+            </div>
+            <div className="label-value">
+              Left Cooldown / Max Pulse
+              <strong>
+                {dualSpray?.left.cooldown_remaining_sec ?? 0}s /{" "}
+                {state.safety.pump_max_duration_sec}s
+              </strong>
+            </div>
+          </div>
+          <div className="stack">
+            <div className="label-value">
+              Right Camera
+              <Badge tone={dualCam.right?.healthy ? "good" : "danger"}>
+                {dualCam.right?.healthy ? "Online" : "Offline"}
+              </Badge>
+            </div>
+            <div className="label-value">
+              Right Disease Result
+              <strong>
+                {dualDet?.right.condition
+                  ? human(dualDet.right.condition)
+                  : human(dualDet?.right.status)}
+              </strong>
+            </div>
+            <div className="label-value">
+              Right Confidence
+              <strong>{pct(dualDet?.right.confidence)}</strong>
+            </div>
+            <div className="label-value">
+              Right Cooldown / Emergency Stop
+              <strong>
+                {dualSpray?.right.cooldown_remaining_sec ?? 0}s ·{" "}
+                {state.safety.estop_latched ? "LATCHED" : "Clear"}
+              </strong>
+            </div>
+          </div>
+        </div>
+      </Card>
       <div className="grid two mt">
         <Card
           title="Manual water spray"
           subtitle="Choose a bounded activation interval"
         >
           <label className="field">
-            Spray duration (seconds)
+            Spray duration (seconds, firmware cap 5s / max{" "}
+            {state.safety.pump_max_duration_sec}s)
             <input
               type="number"
               min={0.5}
@@ -101,7 +218,7 @@ export function SmartSpraying({
               disabled={
                 blocked ||
                 Boolean(dualSpray?.auto_mode_enabled) ||
-                state.spray.active ||
+                Boolean(state.spray.legacy_active) ||
                 patrol.running ||
                 state.route.running ||
                 state.vision_active
@@ -122,6 +239,10 @@ export function SmartSpraying({
             >
               <Square size={15} /> Stop spray
             </Action>
+          </div>
+          <div className="label-value mt">
+            <Timer size={14} /> Configurable cooldown
+            <strong>{dualSpray?.cooldown_sec ?? 4}s</strong>
           </div>
           <div
             style={{

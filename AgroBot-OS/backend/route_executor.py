@@ -112,7 +112,7 @@ class RouteExecutor:
 
     def resume_route(self) -> None:
         with self._lock:
-            if not self.running or not self._safety.is_movement_allowed():
+            if not self.running or not self._safety.is_motor_allowed():
                 raise RuntimeError("No safe route to resume")
             self._pause_event.clear()
         self._db.add_event("INFO", "route", "Route resumed")
@@ -134,7 +134,7 @@ class RouteExecutor:
                 previous = time.monotonic()
                 self._db.add_event("INFO", "route", f"Step {idx + 1}: {step['direction']} ({remaining:.1f}s)")
                 while remaining > 0:
-                    if self._stop_event.is_set() or not self._safety.is_movement_allowed():
+                    if self._stop_event.is_set() or not self._safety.is_motor_allowed():
                         final_status = "estopped" if self._safety.estop_latched else "stopped"
                         break
                     if (time.monotonic() - mission_start) > settings.max_mission_duration_sec:

@@ -25,6 +25,9 @@ class SideDetectionState:
     timestamp: Optional[str] = None
     consecutive_disease_frames: int = 0
     stable_disease_confirmed: bool = False
+    episode_id: int = 0
+    episode_active: bool = False
+    episode_condition: Optional[str] = None
     last_frame_seq: int = -1
     inspection_id: Optional[int] = None
     image_path: Optional[str] = None
@@ -67,6 +70,8 @@ class DualDetectionManager:
                 st.confidence = 0.0
                 st.consecutive_disease_frames = 0
                 st.stable_disease_confirmed = False
+                st.episode_active = False
+                st.episode_condition = None
                 st.reason = cam_status["last_error"] or "Camera offline"
             else:
                 st.camera_healthy = True
@@ -107,6 +112,8 @@ class DualDetectionManager:
                 st.confidence = 0.0
                 st.consecutive_disease_frames = 0
                 st.stable_disease_confirmed = False
+                st.episode_active = False
+                st.episode_condition = None
                 st.timestamp = datetime.now(timezone.utc).isoformat()
                 st.reason = "Camera frame unavailable or stale"
                 return asdict(st)
@@ -208,23 +215,36 @@ class DualDetectionManager:
                 st.status = "camera_offline"
                 st.consecutive_disease_frames = 0
                 st.stable_disease_confirmed = False
+                st.episode_active = False
+                st.episode_condition = None
             elif raw_status == "maize_leaf" and condition == "Healthy":
                 st.status = "healthy"
                 st.consecutive_disease_frames = 0
                 st.stable_disease_confirmed = False
+                st.episode_active = False
+                st.episode_condition = None
             elif raw_status == "maize_leaf" and condition and confidence >= settings.confidence_threshold:
                 st.status = "diseased"
                 st.consecutive_disease_frames += 1
                 st.stable_disease_confirmed = st.consecutive_disease_frames >= required_frames
+                if st.stable_disease_confirmed:
+                    if not st.episode_active or st.episode_condition != condition:
+                        st.episode_id += 1
+                        st.episode_active = True
+                        st.episode_condition = condition
             elif raw_status == "no_maize_leaf":
                 st.status = "no_maize_leaf"
                 st.consecutive_disease_frames = 0
                 st.stable_disease_confirmed = False
+                st.episode_active = False
+                st.episode_condition = None
                 st.reason = st.reason or "No maize leaf detected"
             else:
                 st.status = "uncertain"
                 st.consecutive_disease_frames = 0
                 st.stable_disease_confirmed = False
+                st.episode_active = False
+                st.episode_condition = None
                 st.reason = st.reason or "Below confidence threshold"
 
             return asdict(st)

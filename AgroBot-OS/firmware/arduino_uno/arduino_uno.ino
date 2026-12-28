@@ -65,6 +65,7 @@ constexpr uint8_t MAX_PWM_VALUE              = 255;
 // ----------------------------------------------------------------------------
 bool estopLatched = true;      // Safe startup: latched until host handshakes & resets
 bool commTimedOut = false;
+bool heartbeatReceived = false;
 
 int currentLeftSpeed  = 0;     // -100..100
 int currentRightSpeed = 0;     // -100..100
@@ -94,6 +95,27 @@ uint8_t rxLen = 0;
 // ----------------------------------------------------------------------------
 // Low-Level Actuator Helpers
 // ----------------------------------------------------------------------------
+bool parseSignedInt(const char *s, int &out) {
+  if (s == nullptr || *s == '\0') return false;
+  bool neg = false;
+  if (*s == '-') {
+    neg = true;
+    s++;
+  } else if (*s == '+') {
+    s++;
+  }
+  if (*s == '\0') return false;
+  long val = 0;
+  while (*s != '\0') {
+    if (*s < '0' || *s > '9') return false;
+    val = val * 10 + (*s - '0');
+    if (val > 1000L) return false;
+    s++;
+  }
+  out = static_cast<int>(neg ? -val : val);
+  return true;
+}
+
 uint8_t speedToPwm(int speedPct) {
   int mag = abs(speedPct);
   if (mag <= 0) return 0;
@@ -155,12 +177,16 @@ void motorsStopImmediate() {
 }
 
 void setLeftPumpHardware(bool on, unsigned long nowMs) {
+  bool wasOn = leftPumpOn;
   leftPumpOn = on;
   if (on) {
     digitalWrite(PUMP_IN1, HIGH);
     digitalWrite(PUMP_IN2, LOW);
     digitalWrite(PUMP_ENA, HIGH);
-    leftPumpStartedMs = nowMs;
+    // Non-extendable timer: preserve original start timestamp if already ON
+    if (!wasOn) {
+      leftPumpStartedMs = nowMs;
+    }
   } else {
     digitalWrite(PUMP_ENA, LOW);
     digitalWrite(PUMP_IN1, LOW);
@@ -170,12 +196,16 @@ void setLeftPumpHardware(bool on, unsigned long nowMs) {
 }
 
 void setRightPumpHardware(bool on, unsigned long nowMs) {
+  bool wasOn = rightPumpOn;
   rightPumpOn = on;
   if (on) {
     digitalWrite(PUMP_IN3, HIGH);
     digitalWrite(PUMP_IN4, LOW);
     digitalWrite(PUMP_ENB, HIGH);
-    rightPumpStartedMs = nowMs;
+    // Non-extendable timer: preserve original start timestamp if already ON
+    if (!wasOn) {
+      rightPumpStartedMs = nowMs;
+    }
   } else {
     digitalWrite(PUMP_ENB, LOW);
     digitalWrite(PUMP_IN3, LOW);
@@ -251,6 +281,7 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
   if (strcmp(cmd, "HEARTBEAT") == 0) {
     lastHeartbeatMs = nowMs;
     commTimedOut = false;
+    heartbeatReceived = true;
     Serial.println(F("ACK:HEARTBEAT"));
     return;
   }
@@ -262,7 +293,7 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
   }
 
   if (strcmp(cmd, "RESET_ESTOP") == 0) {
-    if (commTimedOut) {
+    if (!heartbeatReceived || commTimedOut || (nowMs - lastHeartbeatMs) > WATCHDOG_TIMEOUT_MS) {
       Serial.println(F("ERR:NO_HEARTBEAT"));
       return;
     }
@@ -297,14 +328,15 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
       return;
     }
     char *sep = strchr(cmd + 5, ':');
-    if (!sep) {
+    if (!sep || strchr(sep + 1, ':') != nullptr) {
       Serial.println(F("ERR:BAD_MOVE"));
       return;
     }
     *sep = '\0';
-    int left = atoi(cmd + 5);
-    int right = atoi(sep + 1);
-    if (left < -100 || left > 100 || right < -100 || right > 100) {
+    int left = 0;
+    int right = 0;
+    if (!parseSignedInt(cmd + 5, left) || !parseSignedInt(sep + 1, right) ||
+        left < -100 || left > 100 || right < -100 || right > 100) {
       Serial.println(F("ERR:BAD_MOVE"));
       return;
     }
@@ -410,6 +442,11 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
   }
 
   if (strcmp(cmd, "LIGHT_LEFT:1") == 0) {
+    if (estopLatched || commTimedOut) {
+      setLeftLightHardware(false);
+      Serial.println(F("ERR:LIGHT_BLOCKED"));
+      return;
+    }
     setLeftLightHardware(true);
     Serial.println(F("ACK:LIGHT_LEFT:1"));
     return;
@@ -420,6 +457,11 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
     return;
   }
   if (strcmp(cmd, "LIGHT_RIGHT:1") == 0) {
+    if (estopLatched || commTimedOut) {
+      setRightLightHardware(false);
+      Serial.println(F("ERR:LIGHT_BLOCKED"));
+      return;
+    }
     setRightLightHardware(true);
     Serial.println(F("ACK:LIGHT_RIGHT:1"));
     return;
@@ -435,6 +477,11 @@ void handleCommand(const char *rawCmd, unsigned long nowMs) {
     return;
   }
   if (strcmp(cmd, "LIGHT:1") == 0) {
+    if (estopLatched || commTimedOut) {
+      lightsOffImmediate();
+      Serial.println(F("ERR:LIGHT_BLOCKED"));
+      return;
+    }
     setLeftLightHardware(true);
     setRightLightHardware(true);
     Serial.println(F("ACK:LIGHT:1"));
@@ -504,10 +551,11 @@ void loop() {
     }
   }
 
-  // 2. Communication watchdog (stops motors and pumps on host loss)
+  // 2. Communication watchdog (stops motors, pumps and LEDs on host loss)
   if ((nowMs - lastHeartbeatMs) > WATCHDOG_TIMEOUT_MS) {
     if (!commTimedOut) {
       commTimedOut = true;
+      heartbeatReceived = false;
       latchEstop("EVENT:WATCHDOG_TIMEOUT");
     }
   }

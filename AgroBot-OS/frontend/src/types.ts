@@ -78,6 +78,8 @@ export interface SideDetectionStatus {
   timestamp: string | null;
   consecutive_disease_frames: number;
   stable_disease_confirmed: boolean;
+  episode_id?: number;
+  episode_active?: boolean;
   inspection_id: number | null;
   image_path: string | null;
   reason: string | null;
@@ -101,6 +103,7 @@ export interface SidePumpStatus {
   cooldown_remaining_sec: number;
   last_spray_iso: string | null;
   last_inspection_id: number | null;
+  last_sprayed_episode_id?: number | null;
   last_condition: string | null;
   trigger_count: number;
 }

@@ -43,9 +43,11 @@ export function HardwareMonitoring({
       />
       {state.simulation_mode && (
         <Notice>
-          CPU, RAM, storage and uptime are measured on the host. Arduino Uno and
-          dual USB cameras are simulated; physical controller latency and
-          unsupported sensors remain unavailable.
+          CPU, RAM, storage and uptime are measured on the host. Arduino Uno is
+          simulated;{" "}
+          {state.cameras?.left && !state.cameras.left.simulation
+            ? "Left camera is live hardware and Right camera is simulated."
+            : "dual USB cameras are simulated."}
         </Notice>
       )}
       <div className="grid four">

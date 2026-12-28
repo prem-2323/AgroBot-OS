@@ -25,6 +25,7 @@ class SidePumpState:
     cooldown_until: float = 0.0
     last_spray_iso: Optional[str] = None
     last_inspection_id: Optional[int] = None
+    last_sprayed_episode_id: Optional[int] = None
     last_condition: Optional[str] = None
     trigger_count: int = 0
     triggered_by_auto: bool = False
@@ -154,6 +155,7 @@ class SprayDecisionEngine:
         condition: Optional[str] = None,
         bypass_cooldown: bool = False,
         is_auto: bool = False,
+        episode_id: Optional[int] = None,
     ) -> bool:
         now = time.monotonic()
         p = self._pumps[side]
@@ -166,7 +168,7 @@ class SprayDecisionEngine:
         if not bypass_cooldown:
             if now < p.cooldown_until:
                 return False
-            if inspection_id is not None and p.last_inspection_id == inspection_id:
+            if episode_id is None or episode_id <= 0 or p.last_sprayed_episode_id == episode_id:
                 return False
 
         dur = max(0.5, min(5.0, settings.pump_max_duration_sec, float(duration_sec)))
@@ -183,6 +185,8 @@ class SprayDecisionEngine:
         p.duration_sec = dur
         p.last_spray_iso = datetime.now(timezone.utc).isoformat()
         p.last_inspection_id = inspection_id
+        if is_auto and episode_id is not None:
+            p.last_sprayed_episode_id = episode_id
         p.last_condition = condition
         p.trigger_count += 1
         p.triggered_by_auto = is_auto
@@ -306,8 +310,15 @@ class SprayDecisionEngine:
 
             for side_key in ("left", "right"):
                 p = self._pumps[side_key]
+                hw_pump_key = "left_pump_on" if side_key == "left" else "right_pump_on"
                 if p.active and (now - p.started_at) >= p.duration_sec:
                     self._stop_side_locked(side_key, reason="Pulse duration reached")
+                elif p.active and not settings.simulation_mode and (now - p.started_at) >= 0.2 and not arduino_st.get(hw_pump_key, False):
+                    p.active = False
+                    p.led_on = False
+                    p.cooldown_until = now + self.cooldown_sec
+                    self._arduino.send_light_left(False) if side_key == "left" else self._arduino.send_light_right(False)
+                    self._db.add_spray_event(settings.simulation_mode, f"hw_timeout_{side_key}", notes="Arduino pump off", side=side_key)
                 elif p.active and p.triggered_by_auto:
                     cam_st = self._detections.get_side_status(side_key)
                     if not cam_st["camera_healthy"]:
@@ -335,7 +346,7 @@ class SprayDecisionEngine:
             if decision not in ("RIGHT", "BOTH") and self._pumps["right"].active:
                 self._stop_side_locked("right", reason="Right detection cleared or unavailable")
 
-            # Activate target side(s) respecting cooldown & duplicate prevention
+            # Activate target side(s) respecting cooldown & detection-episode duplicate prevention
             if decision == "LEFT":
                 try:
                     self._activate_side_locked(
@@ -345,6 +356,7 @@ class SprayDecisionEngine:
                         inspection_id=left_st.get("inspection_id"),
                         condition=left_st.get("condition"),
                         is_auto=True,
+                        episode_id=left_st.get("episode_id"),
                     )
                 except RuntimeError as exc:
                     self.decision_reason = str(exc)
@@ -357,15 +369,28 @@ class SprayDecisionEngine:
                         inspection_id=right_st.get("inspection_id"),
                         condition=right_st.get("condition"),
                         is_auto=True,
+                        episode_id=right_st.get("episode_id"),
                     )
                 except RuntimeError as exc:
                     self.decision_reason = str(exc)
             elif decision == "BOTH":
                 l_id = left_st.get("inspection_id")
                 r_id = right_st.get("inspection_id")
+                l_ep = left_st.get("episode_id")
+                r_ep = right_st.get("episode_id")
                 now_t = time.monotonic()
-                l_ready = not self._pumps["left"].active and now_t >= self._pumps["left"].cooldown_until and (l_id is None or self._pumps["left"].last_inspection_id != l_id)
-                r_ready = not self._pumps["right"].active and now_t >= self._pumps["right"].cooldown_until and (r_id is None or self._pumps["right"].last_inspection_id != r_id)
+                l_ready = (
+                    not self._pumps["left"].active
+                    and now_t >= self._pumps["left"].cooldown_until
+                    and bool(l_ep)
+                    and self._pumps["left"].last_sprayed_episode_id != l_ep
+                )
+                r_ready = (
+                    not self._pumps["right"].active
+                    and now_t >= self._pumps["right"].cooldown_until
+                    and bool(r_ep)
+                    and self._pumps["right"].last_sprayed_episode_id != r_ep
+                )
                 if l_ready and r_ready:
                     try:
                         self._send_verified_or_raise("PUMP_SIDE:BOTH")
@@ -380,6 +405,7 @@ class SprayDecisionEngine:
                             p.duration_sec = pulse_dur
                             p.last_spray_iso = iso
                             p.last_inspection_id = st_obj.get("inspection_id")
+                            p.last_sprayed_episode_id = st_obj.get("episode_id")
                             p.last_condition = st_obj.get("condition")
                             p.trigger_count += 1
                             p.triggered_by_auto = True
@@ -395,9 +421,9 @@ class SprayDecisionEngine:
                         self.decision_reason = str(exc)
                 else:
                     if l_ready:
-                        self._activate_side_locked("left", pulse_dur, "auto_spray_left", l_id, left_st.get("condition"), is_auto=True)
+                        self._activate_side_locked("left", pulse_dur, "auto_spray_left", l_id, left_st.get("condition"), is_auto=True, episode_id=l_ep)
                     if r_ready:
-                        self._activate_side_locked("right", pulse_dur, "auto_spray_right", r_id, right_st.get("condition"), is_auto=True)
+                        self._activate_side_locked("right", pulse_dur, "auto_spray_right", r_id, right_st.get("condition"), is_auto=True, episode_id=r_ep)
 
         return self.get_status()
 

@@ -73,7 +73,7 @@ export function RouteBuilder({
     !state.safety.estop_latched &&
     steps.length > 0 &&
     total <= 300 &&
-    !state.spray.active &&
+    (!state.spray.active || Boolean(state.safety.allow_move_while_spraying)) &&
     name.trim().length > 0;
   return (
     <>

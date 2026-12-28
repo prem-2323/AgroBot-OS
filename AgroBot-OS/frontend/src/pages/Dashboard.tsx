@@ -230,8 +230,12 @@ export function Dashboard({
     ready &&
     !state.safety.estop_latched &&
     state.mode === "manual" &&
-    !state.spray.legacy_active;
-  const sprayReady = ready && !state.safety.estop_latched;
+    (state.simulation_mode || arduino.connected) &&
+    (!state.spray.active || Boolean(state.safety.allow_move_while_spraying));
+  const sprayReady =
+    ready &&
+    !state.safety.estop_latched &&
+    (state.simulation_mode || arduino.connected);
 
   const rows = analytics?.inspections || [];
   const diseaseDist = (reports?.disease_stats || []).slice(0, 6).map((d) => ({
